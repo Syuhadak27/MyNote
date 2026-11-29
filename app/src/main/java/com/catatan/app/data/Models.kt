@@ -75,13 +75,22 @@ data class AppSettings(
     val settingsUpdatedAt: Long = 0
 )
 
+/** Penanda item yang dihapus permanen, dipakai agar sync tidak mengembalikannya. */
+@Serializable
+data class Tombstone(
+    val id: String,
+    val kind: String = "note",   // note | category | revision
+    val deletedAt: Long = 0
+)
+
 /** Seluruh isi penyimpanan (pengganti IndexedDB). */
 @Serializable
 data class Store(
     val notes: List<Note> = emptyList(),
     val categories: List<Category> = emptyList(),
     val revisions: List<Revision> = emptyList(),
-    val settings: AppSettings = AppSettings()
+    val settings: AppSettings = AppSettings(),
+    val tombstones: List<Tombstone> = emptyList()
 )
 
 /* ============================================================

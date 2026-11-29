@@ -112,6 +112,7 @@ fun SwipeableNote(
     enabled: Boolean,
     rightLabel: String,
     leftLabel: String,
+    hapticsEnabled: Boolean = true,
     onSwipeRight: () -> Unit,
     onSwipeLeft: () -> Unit,
     content: @Composable () -> Unit
@@ -178,7 +179,7 @@ fun SwipeableNote(
                                 when {
                                     current > 72f -> {
                                         offset.animateTo(160f)
-                                        haptics.performHapticFeedback(
+                                        if (hapticsEnabled) haptics.performHapticFeedback(
                                             androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
                                         )
                                         onSwipeRight()
@@ -186,7 +187,7 @@ fun SwipeableNote(
                                     }
                                     current < -72f -> {
                                         offset.animateTo(-160f)
-                                        haptics.performHapticFeedback(
+                                        if (hapticsEnabled) haptics.performHapticFeedback(
                                             androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
                                         )
                                         onSwipeLeft()
@@ -221,6 +222,7 @@ fun NoteRow(
     selectionMode: Boolean,
     selected: Boolean,
     swipeEnabled: Boolean,
+    hapticsEnabled: Boolean = true,
     isTrash: Boolean,
     onOpen: () -> Unit,
     onToggleSelect: () -> Unit,
@@ -247,6 +249,7 @@ fun NoteRow(
         enabled = swipeEnabled && !selectionMode,
         rightLabel = if (note.isPinned) "Lepas pin" else "Sematkan",
         leftLabel = "Hapus",
+        hapticsEnabled = hapticsEnabled,
         onSwipeRight = onSwipeRight,
         onSwipeLeft = onSwipeLeft
     ) {
@@ -264,7 +267,7 @@ fun NoteRow(
                 .combinedClickable(
                     onClick = { if (selectionMode) onToggleSelect() else onOpen() },
                     onLongClick = {
-                        haptics.performHapticFeedback(
+                        if (hapticsEnabled) haptics.performHapticFeedback(
                             androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
                         )
                         if (!selectionMode) onToggleSelect()
@@ -446,6 +449,7 @@ fun NoteGridCard(
     selectionMode: Boolean,
     selected: Boolean,
     swipeEnabled: Boolean,
+    hapticsEnabled: Boolean = true,
     isTrash: Boolean,
     onOpen: () -> Unit,
     onToggleSelect: () -> Unit,
@@ -469,6 +473,7 @@ fun NoteGridCard(
         enabled = swipeEnabled && !selectionMode,
         rightLabel = if (note.isPinned) "Lepas pin" else "Sematkan",
         leftLabel = "Hapus",
+        hapticsEnabled = hapticsEnabled,
         onSwipeRight = onSwipeRight,
         onSwipeLeft = onSwipeLeft
     ) {
@@ -487,7 +492,7 @@ fun NoteGridCard(
                 .combinedClickable(
                     onClick = { if (selectionMode) onToggleSelect() else onOpen() },
                     onLongClick = {
-                        haptics.performHapticFeedback(
+                        if (hapticsEnabled) haptics.performHapticFeedback(
                             androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
                         )
                         if (!selectionMode) onToggleSelect()

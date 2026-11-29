@@ -368,6 +368,7 @@ fun SearchScreen(state: AppState) {
                                 selectionMode = false,
                                 selected = false,
                                 swipeEnabled = store.settings.swipeActions,
+                                hapticsEnabled = store.settings.haptics,
                                 isTrash = note.isDeleted,
                                 onOpen = { state.openNote(note) },
                                 onToggleSelect = {},

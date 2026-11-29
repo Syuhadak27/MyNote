@@ -224,6 +224,12 @@ class AppState(
 
     fun closeModal() { modal = null }
 
+    /** Naik saat isi catatan diubah dari luar editor (mis. pulihkan versi). */
+    var editorReloadKey by mutableStateOf(0)
+        private set
+
+    fun reloadEditor() { editorReloadKey++ }
+
     fun confirm(
         title: String,
         message: String? = null,

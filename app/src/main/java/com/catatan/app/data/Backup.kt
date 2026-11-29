@@ -86,6 +86,7 @@ object Backup {
         BackupSettingRow("spellcheck", JsonPrimitive(s.spellcheck)),
         BackupSettingRow("enterCreatesBlock", JsonPrimitive(s.enterCreatesBlock)),
         BackupSettingRow("lastBackupAt", JsonPrimitive(s.lastBackupAt)),
+        BackupSettingRow("settingsUpdatedAt", JsonPrimitive(s.settingsUpdatedAt)),
         BackupSettingRow(
             "recentSearches",
             JsonArray(s.recentSearches.map { JsonPrimitive(it) })
@@ -180,7 +181,23 @@ object Backup {
             revisions = file.data.revisions,
             settings = settings
         )
-        if (mode == "replace") return incoming
+        if (mode == "replace") {
+            // Item lokal yang tidak ada di backup ikut dihapus permanen,
+            // kalau tidak sync akan menarik salinan cloud-nya kembali.
+            val now = System.currentTimeMillis()
+            val goneNotes = existing.notes.map { it.id }.toSet() -
+                incoming.notes.map { it.id }.toSet()
+            val goneCats = existing.categories.map { it.id }.toSet() -
+                incoming.categories.map { it.id }.toSet()
+            val goneRevs = existing.revisions.map { it.id }.toSet() -
+                incoming.revisions.map { it.id }.toSet()
+            return incoming.copy(
+                tombstones = existing.tombstones +
+                    goneNotes.map { Tombstone(it, "note", now) } +
+                    goneCats.map { Tombstone(it, "category", now) } +
+                    goneRevs.map { Tombstone(it, "revision", now) }
+            )
+        }
 
         val noteMap = incoming.notes.associateBy { it.id }
         val catMap = incoming.categories.associateBy { it.id }
@@ -192,7 +209,8 @@ object Backup {
                 existing.categories.map { catMap[it.id] ?: it },
             revisions = incoming.revisions.filter { r -> existing.revisions.none { it.id == r.id } } +
                 existing.revisions.map { revMap[it.id] ?: it },
-            settings = settings
+            settings = settings,
+            tombstones = existing.tombstones
         )
     }
 
@@ -248,7 +266,9 @@ object Backup {
             spellcheck = bool("spellcheck", fallback.spellcheck),
             enterCreatesBlock = bool("enterCreatesBlock", fallback.enterCreatesBlock),
             lastBackupAt = raw("lastBackupAt")?.toLongOrNull() ?: fallback.lastBackupAt,
-            recentSearches = recent
+            recentSearches = recent,
+            settingsUpdatedAt = raw("settingsUpdatedAt")?.toLongOrNull()
+                ?: fallback.settingsUpdatedAt
         )
     }
 

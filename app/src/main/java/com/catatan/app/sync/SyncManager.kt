@@ -106,15 +106,26 @@ class SyncManager(
     private suspend fun syncData(uid: String) {
         val snapshot = database.reference.child("users").child(uid).get().await()
 
-        val remoteNotes = decodeChildren(snapshot.child("notes"), Note.serializer(), noteCache)
-        val remoteCategories =
-            decodeChildren(snapshot.child("categories"), Category.serializer(), categoryCache)
-        val remoteRevisions =
-            decodeChildren(snapshot.child("revisions"), Revision.serializer(), revisionCache)
+        val local = repo.current
+        val tombstones = local.tombstones
+
+        // Item yang dihapus permanen tidak boleh ditarik kembali dari cloud.
+        fun <T : Any> dropDeleted(map: Map<String, T>, kind: String): Map<String, T> =
+            map.filterKeys { id -> tombstones.none { it.kind == kind && it.id == id } }
+
+        val remoteNotes =
+            dropDeleted(decodeChildren(snapshot.child("notes"), Note.serializer(), noteCache), "note")
+        val remoteCategories = dropDeleted(
+            decodeChildren(snapshot.child("categories"), Category.serializer(), categoryCache),
+            "category"
+        )
+        val remoteRevisions = dropDeleted(
+            decodeChildren(snapshot.child("revisions"), Revision.serializer(), revisionCache),
+            "revision"
+        )
         val remoteSettings = snapshot.child("settings").getValue(String::class.java)
             ?.let { raw -> runCatching { repo.json.decodeFromString(AppSettings.serializer(), raw) }.getOrNull() }
 
-        val local = repo.current
         val mergedNotes = mergeById(
             local.notes, remoteNotes.values.toList(),
             { it.id }, { it.updatedAt }
@@ -137,7 +148,8 @@ class SyncManager(
             notes = mergedNotes,
             categories = mergedCategories,
             revisions = mergedRevisions,
-            settings = mergedSettings
+            settings = mergedSettings,
+            tombstones = tombstones
         )
         if (merged != local) repo.replaceAll(merged)
 
@@ -163,9 +175,20 @@ class SyncManager(
         if (remoteSettings != mergedSettings) {
             updates["settings"] = repo.json.encodeToString(AppSettings.serializer(), mergedSettings)
         }
+        // null = hapus key di Realtime Database.
+        tombstones.forEach { t ->
+            val root = when (t.kind) {
+                "note" -> "notes"
+                "category" -> "categories"
+                "revision" -> "revisions"
+                else -> return@forEach
+            }
+            updates["$root/${t.id}"] = null
+        }
         if (updates.isNotEmpty()) {
             database.reference.child("users").child(uid).updateChildren(updates).await()
         }
+        if (tombstones.isNotEmpty()) repo.clearTombstones(tombstones)
     }
 
     private fun <T : Any> decodeChildren(

@@ -52,7 +52,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -68,6 +70,51 @@ import com.catatan.app.ui.theme.CatatanTheme
 import com.catatan.app.ui.theme.rgba
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+
+/* ============================================================
+   Kertas catatan: polos | garis | kotak | titik
+   ============================================================ */
+
+/** Gambar latar kertas di belakang konten. */
+fun Modifier.paperBackground(paper: String, tint: Color): Modifier = this.then(
+    Modifier.drawBehind {
+        if (paper == "blank") return@drawBehind
+        val step = 28.dp.toPx()
+        when (paper) {
+            "lines" -> {
+                var y = step
+                while (y < size.height) {
+                    drawLine(tint, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                    y += step
+                }
+            }
+            "grid" -> {
+                var x = step
+                while (x < size.width) {
+                    drawLine(tint, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                    x += step
+                }
+                var y = step
+                while (y < size.height) {
+                    drawLine(tint, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                    y += step
+                }
+            }
+            "dots" -> {
+                val radius = 1.4.dp.toPx()
+                var x = step
+                while (x < size.width) {
+                    var y = step
+                    while (y < size.height) {
+                        drawCircle(tint, radius = radius, center = Offset(x, y))
+                        y += step
+                    }
+                    x += step
+                }
+            }
+        }
+    }
+)
 
 /* ============================================================
    Tombol & ikon

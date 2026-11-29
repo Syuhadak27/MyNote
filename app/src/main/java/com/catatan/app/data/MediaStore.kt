@@ -138,10 +138,11 @@ object MediaStore {
         }
 
     /** Hapus file media yang sudah tidak dirujuk catatan mana pun. */
-    fun prune(notes: List<Note>) {
+    fun prune(notes: List<Note>, revisions: List<Revision> = emptyList()) {
         val used = mutableSetOf<String>()
         val ref = Regex("$PREFIX([A-Za-z0-9._-]+)")
-        notes.forEach { note -> ref.findAll(note.content).forEach { used.add(it.groupValues[1]) } }
+        val contents = notes.map { it.content } + revisions.map { it.content }
+        contents.forEach { html -> ref.findAll(html).forEach { used.add(it.groupValues[1]) } }
         runCatching {
             dir().listFiles()?.forEach { file -> if (file.name !in used) file.delete() }
         }

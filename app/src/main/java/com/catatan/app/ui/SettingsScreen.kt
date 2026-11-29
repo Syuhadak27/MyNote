@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.catatan.app.BuildConfig
 import com.catatan.app.data.Backup
 import com.catatan.app.sync.SyncManager
 import com.catatan.app.ui.theme.CatatanTheme
@@ -428,7 +429,7 @@ fun SettingsScreen(state: AppState) {
             SettingsCard {
                 LinkRow(
                     title = "Tentang Catatan",
-                    subtitle = "Versi 2.0 · offline-first",
+                    subtitle = "Versi ${BuildConfig.VERSION_NAME} · offline-first",
                     icon = Icons.Filled.Info
                 ) { state.openModal(Modal.About) }
 
@@ -498,7 +499,7 @@ fun SettingsScreen(state: AppState) {
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text(
-                        "Catatan 2.0",
+                        "Catatan ${BuildConfig.VERSION_NAME}",
                         color = c.text,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.W700
@@ -604,7 +605,7 @@ private fun StorageCard(
             Column(Modifier.weight(1f)) {
                 Text("Penyimpanan lokal", color = c.text, fontSize = 14.sp, fontWeight = FontWeight.W500)
                 Text(
-                    "$percentText% dari ${formatBytes(total)} tersedia",
+                    "$percentText% dari total penyimpanan (${formatBytes(total)})",
                     color = c.text3,
                     fontSize = 11.5.sp,
                     lineHeight = 15.sp

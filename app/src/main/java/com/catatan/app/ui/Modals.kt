@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -811,10 +812,16 @@ private fun NoteMenuModal(state: AppState, backup: BackupActions, modal: Modal.N
             copyNote()
             close()
         }
-        MenuItem(Icons.Filled.Share, "Bagikan") { shareNote() }
+        MenuItem(Icons.Filled.Share, "Bagikan") {
+            close()
+            shareNote()
+        }
         MenuItem(Icons.AutoMirrored.Filled.Article, "Ekspor Markdown") {
             close()
-            backup.exportMarkdown(Backup.htmlToMarkdown(com.catatan.app.data.MediaStore.exportContent(note.content)))
+            val exported = note.copy(
+                content = com.catatan.app.data.MediaStore.exportContent(note.content)
+            )
+            backup.exportMarkdown(Backup.toMarkdown(listOf(exported), store.categories))
         }
         MenuItem(Icons.Filled.Info, "Info catatan") { state.openModal(Modal.NoteInfo(note.id)) }
 
@@ -1186,23 +1193,11 @@ private fun NoteStyleModal(state: AppState, modal: Modal.NoteStyle) {
                 .background(color?.let { parseHex(it) } ?: c.surface)
                 .border(1.dp, c.border, RoundedCornerShape(14.dp))
         ) {
-            if (paper == "lines" || paper == "grid") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 58.dp)
-                ) {
-                    repeat(3) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(1.dp)
-                                .background(c.border)
-                        )
-                        Spacer(Modifier.height(17.dp))
-                    }
-                }
-            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .paperBackground(paper, c.text3.copy(alpha = 0.25f))
+            )
             Column(Modifier.padding(14.dp)) {
                 Text(
                     "Contoh judul catatan",
@@ -1403,6 +1398,7 @@ private fun restoreRevision(state: AppState, noteId: String, revision: Revision)
                     revAt = now
                 )
             )
+            state.reloadEditor()
         }
         state.showToast("Versi lama dipulihkan")
     }

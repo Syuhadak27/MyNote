@@ -83,18 +83,26 @@ fun AudioModal(onDismiss: () -> Unit, onInsert: (String) -> Unit) {
             PackageManager.PERMISSION_GRANTED
 
     fun stopRecording() {
+        val r = recorder ?: return
+        var stopped = false
         try {
-            recorder?.stop()
+            r.stop()
+            stopped = true
         } catch (_: Exception) {
             errorText = "Rekaman terlalu singkat. Coba rekam kembali."
         }
         try {
-            recorder?.release()
+            r.release()
         } catch (_: Exception) {
         }
         recorder = null
         recording = false
-        hasRecording = true
+        // Jangan tawarkan file kosong/rusak sebagai rekaman siap pakai.
+        hasRecording = stopped
+        if (!stopped) {
+            runCatching { outputFile?.delete() }
+            outputFile = null
+        }
     }
 
     fun startRecording() {

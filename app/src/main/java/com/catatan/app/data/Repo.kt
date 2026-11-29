@@ -96,6 +96,12 @@ class Repo(context: Context, initialScope: String = "local") {
 
     val current: Store get() = _store.value
 
+    init {
+        // Selalu muat file scope awal. switchScope() akan memuat ulang setelah
+        // scope akun dipilih, tetapi mode lokal tidak pernah memanggilnya.
+        load()
+    }
+
     /* ----------------------------------------------------------
        Muat & simpan
        ---------------------------------------------------------- */
@@ -135,12 +141,19 @@ class Repo(context: Context, initialScope: String = "local") {
         pendingWrite = true
         if (writeJob?.isActive == true) return
         writeJob = ioScope.launch {
-            delay(WRITE_DEBOUNCE_MS)
-            writeMutex.withLock {
-                if (pendingWrite) {
-                    writeToDisk()
-                    pendingWrite = false
+            // Ulangi bila ada mutate yang masuk saat penulisan masih berjalan,
+            // supaya perubahan terakhir tidak ikut terhapus dari antrean.
+            while (true) {
+                delay(WRITE_DEBOUNCE_MS)
+                var wrote = false
+                writeMutex.withLock {
+                    if (pendingWrite) {
+                        pendingWrite = false
+                        writeToDisk()
+                        wrote = true
+                    }
                 }
+                if (!wrote) break
             }
         }
     }
@@ -170,19 +183,38 @@ class Repo(context: Context, initialScope: String = "local") {
 
     private suspend fun flushPendingWrite() {
         writeMutex.withLock {
-            writeToDisk()
             pendingWrite = false
+            writeToDisk()
         }
     }
 
     /** Simpan sinkron (dipakai saat flush penting, mis. keluar editor). */
     fun saveNow() {
-        ioScope.launch { flushPendingWrite() }
+        runBlocking { flushPendingWrite() }
     }
 
     private fun mutate(transform: (Store) -> Store) {
         _store.update(transform)
         scheduleSave()
+    }
+
+    private fun List<Tombstone>.withTombstones(
+        ids: Collection<String>,
+        kind: String,
+        now: Long
+    ): List<Tombstone> {
+        if (ids.isEmpty()) return this
+        val known = mapTo(HashSet()) { it.id to it.kind }
+        val additions = ids.filter { (it to kind) !in known }.map { Tombstone(it, kind, now) }
+        return if (additions.isEmpty()) this else this + additions
+    }
+
+    /** Hapus penanda setelah penghapusan berhasil didorong ke cloud. */
+    fun clearTombstones(items: List<Tombstone>) = mutate { s ->
+        if (items.isEmpty()) s else {
+            val keys = items.mapTo(HashSet()) { it.id to it.kind }
+            s.copy(tombstones = s.tombstones.filterNot { it.id to it.kind in keys })
+        }
     }
 
     /* ----------------------------------------------------------
@@ -214,12 +246,19 @@ class Repo(context: Context, initialScope: String = "local") {
         }
     }
 
-    fun deleteNotesPermanently(ids: List<String>) = mutate { s ->
+    fun deleteNotesPermanently(
+        ids: List<String>,
+        now: Long = System.currentTimeMillis()
+    ) = mutate { s ->
         if (ids.isEmpty()) s else {
             val idSet = ids.toSet()
+            val revIds = s.revisions.filter { it.noteId in idSet }.map { it.id }
             s.copy(
                 notes = s.notes.filterNot { it.id in idSet },
-                revisions = s.revisions.filterNot { it.noteId in idSet }
+                revisions = s.revisions.filterNot { it.noteId in idSet },
+                tombstones = s.tombstones
+                    .withTombstones(ids, "note", now)
+                    .withTombstones(revIds, "revision", now)
             )
         }
     }
@@ -230,7 +269,12 @@ class Repo(context: Context, initialScope: String = "local") {
             val idSet = ids.toSet()
             s.copy(notes = s.notes.map { n ->
                 if (n.id in idSet && !n.isDeleted)
-                    n.copy(isDeleted = true, deletedAt = now, isArchived = false)
+                    n.copy(
+                        isDeleted = true,
+                        deletedAt = now,
+                        isArchived = false,
+                        updatedAt = now
+                    )
                 else n
             })
         }
@@ -251,7 +295,9 @@ class Repo(context: Context, initialScope: String = "local") {
     fun setNoteFlags(ids: List<String>, now: Long, block: (Note) -> Note) = mutate { s ->
         if (ids.isEmpty()) s else {
             val idSet = ids.toSet()
-            s.copy(notes = s.notes.map { n -> if (n.id in idSet) block(n) else n })
+            s.copy(notes = s.notes.map { n ->
+                if (n.id in idSet) block(n).copy(updatedAt = now) else n
+            })
         }
     }
 
@@ -306,7 +352,8 @@ class Repo(context: Context, initialScope: String = "local") {
     fun deleteCategory(id: String) = mutate { s ->
         s.copy(
             categories = s.categories.filterNot { it.id == id },
-            notes = s.notes.map { if (it.categoryId == id) it.copy(categoryId = null) else it }
+            notes = s.notes.map { if (it.categoryId == id) it.copy(categoryId = null) else it },
+            tombstones = s.tombstones.withTombstones(listOf(id), "category", System.currentTimeMillis())
         )
     }
 
@@ -324,12 +371,21 @@ class Repo(context: Context, initialScope: String = "local") {
         if (mine.size <= keep) s
         else {
             val drop = mine.drop(keep).map { it.id }.toSet()
-            s.copy(revisions = s.revisions.filterNot { it.id in drop })
+            s.copy(
+                revisions = s.revisions.filterNot { it.id in drop },
+                tombstones = s.tombstones
+                    .withTombstones(drop, "revision", System.currentTimeMillis())
+            )
         }
     }
 
     fun deleteRevisions(noteId: String) = mutate { s ->
-        s.copy(revisions = s.revisions.filterNot { it.noteId == noteId })
+        val ids = s.revisions.filter { it.noteId == noteId }.map { it.id }
+        s.copy(
+            revisions = s.revisions.filterNot { it.noteId == noteId },
+            tombstones = s.tombstones
+                .withTombstones(ids, "revision", System.currentTimeMillis())
+        )
     }
 
     fun revisionsFor(noteId: String): List<Revision> =
@@ -385,18 +441,29 @@ class Repo(context: Context, initialScope: String = "local") {
         }
         if (expired.isEmpty()) return 0
         val ids = expired.map { it.id }.toSet()
-        mutate { st -> st.copy(
-            notes = st.notes.filterNot { it.id in ids },
-            revisions = st.revisions.filterNot { it.noteId in ids }
-        ) }
+        mutate { st ->
+            val revIds = st.revisions.filter { it.noteId in ids }.map { it.id }
+            st.copy(
+                notes = st.notes.filterNot { it.id in ids },
+                revisions = st.revisions.filterNot { it.noteId in ids },
+                tombstones = st.tombstones
+                    .withTombstones(ids, "note", now)
+                    .withTombstones(revIds, "revision", now)
+            )
+        }
         return expired.size
     }
 
     fun emptyTrash() = mutate { s ->
         val ids = s.notes.filter { it.isDeleted }.map { it.id }.toSet()
+        val revIds = s.revisions.filter { it.noteId in ids }.map { it.id }
+        val now = System.currentTimeMillis()
         s.copy(
             notes = s.notes.filterNot { it.isDeleted },
-            revisions = s.revisions.filterNot { it.noteId in ids }
+            revisions = s.revisions.filterNot { it.noteId in ids },
+            tombstones = s.tombstones
+                .withTombstones(ids, "note", now)
+                .withTombstones(revIds, "revision", now)
         )
     }
 
@@ -422,7 +489,10 @@ class Repo(context: Context, initialScope: String = "local") {
                 s.categories.map { catMap[it.id] ?: it },
             revisions = incoming.revisions.filter { it.id !in revIds } +
                 s.revisions.map { revMap[it.id] ?: it },
-            settings = incoming.settings
+            settings = if (incoming.settings.settingsUpdatedAt > s.settings.settingsUpdatedAt)
+                incoming.settings else s.settings,
+            tombstones = (s.tombstones + incoming.tombstones)
+                .distinctBy { it.id to it.kind }
         )
     }
 
@@ -432,14 +502,14 @@ class Repo(context: Context, initialScope: String = "local") {
        Penyimpanan perangkat
        ---------------------------------------------------------- */
 
+    /** Dipakai aplikasi vs total kapasitas penyimpanan perangkat. */
     fun storageUsage(): Pair<Long, Long> = runCatching {
         val stat = StatFs(appContext.filesDir.path)
         val total = stat.blockCountLong * stat.blockSizeLong
-        val free = stat.availableBlocksLong * stat.blockSizeLong
         val used = appContext.filesDir.walkTopDown()
             .filter { it.isFile }
             .sumOf { it.length() }
-        used to (total - free + used).coerceAtLeast(total)
+        used to total
     }.getOrDefault(0L to 0L)
 
     fun storeFileSize(): Long = runCatching {

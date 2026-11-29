@@ -193,25 +193,29 @@ fun EditorScreen(state: AppState) {
     val noteId = (state.screen as? Screen.Editor)?.noteId
     val note = remember(noteId, store.notes) { store.notes.firstOrNull { it.id == noteId } }
     val folder = note?.categoryId?.let { id -> store.categories.firstOrNull { it.id == id } }
+    // Berubah saat isi catatan diganti dari luar editor (mis. pulihkan versi).
+    val reloadKey = state.editorReloadKey
 
-    var title by remember(noteId) { mutableStateOf(note?.title ?: "") }
-    var blocks by remember(noteId) { mutableStateOf<List<Block>>(HtmlCodec.parse(note?.content ?: "")) }
-    var tags by remember(noteId) { mutableStateOf(note?.tags ?: emptyList()) }
-    var saveStatus by remember(noteId) { mutableStateOf("saved") }
-    var focusIndex by remember(noteId) { mutableIntStateOf(-1) }
-    var focusedBlockId by remember(noteId) { mutableStateOf<String?>(null) }
-    var selection by remember(noteId) { mutableStateOf(0..0) }
+    var title by remember(noteId, reloadKey) { mutableStateOf(note?.title ?: "") }
+    var blocks by remember(noteId, reloadKey) {
+        mutableStateOf<List<Block>>(HtmlCodec.parse(note?.content ?: ""))
+    }
+    var tags by remember(noteId, reloadKey) { mutableStateOf(note?.tags ?: emptyList()) }
+    var saveStatus by remember(noteId, reloadKey) { mutableStateOf("saved") }
+    var focusIndex by remember(noteId, reloadKey) { mutableIntStateOf(-1) }
+    var focusedBlockId by remember(noteId, reloadKey) { mutableStateOf<String?>(null) }
+    var selection by remember(noteId, reloadKey) { mutableStateOf(0..0) }
     var focusMode by remember { mutableStateOf(false) }
     var tagInput by remember { mutableStateOf("") }
 
-    var stats by remember(noteId) {
+    var stats by remember(noteId, reloadKey) {
         val plain = HtmlCodec.blocksToText(blocks)
         val words = HtmlCodec.countWords(plain)
         mutableStateOf(NoteStats(plain, words, max(1, words / 200)))
     }
 
-    var undoStack by remember(noteId) { mutableStateOf(emptyList<BlockPatch>()) }
-    var redoStack by remember(noteId) { mutableStateOf(emptyList<BlockPatch>()) }
+    var undoStack by remember(noteId, reloadKey) { mutableStateOf(emptyList<BlockPatch>()) }
+    var redoStack by remember(noteId, reloadKey) { mutableStateOf(emptyList<BlockPatch>()) }
 
     var styleDialog by remember { mutableStateOf(false) }
     var colorDialog by remember { mutableStateOf(false) }
@@ -471,7 +475,14 @@ fun EditorScreen(state: AppState) {
         onDispose { if (noteId != null) latestPersist.value() }
     }
 
-    BackHandler { leave() }
+    BackHandler {
+        when {
+            state.modal != null -> state.closeModal()
+            findOpen -> findOpen = false
+            focusMode -> focusMode = false
+            else -> leave()
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia()
@@ -768,7 +779,10 @@ fun EditorScreen(state: AppState) {
                         singleLine = true,
                         readOnly = locked,
                         textStyle = TextStyle(color = c.text, fontSize = 11.5.sp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            autoCorrect = state.settings.spellcheck
+                        ),
                         cursorBrush = SolidColor(c.accent),
                         modifier = Modifier
                             .width(96.dp)
@@ -802,6 +816,10 @@ fun EditorScreen(state: AppState) {
                             Modifier.background(parseHex(note.color ?: "#5b7cfa").copy(alpha = 0.12f))
                         } else Modifier
                     )
+                    .paperBackground(
+                        note.paper,
+                        c.text3.copy(alpha = if (c.isDark) 0.28f else 0.22f)
+                    )
                     .border(1.dp, c.border, RoundedCornerShape(20.dp))
                     .padding(16.dp)
             ) {
@@ -819,6 +837,10 @@ fun EditorScreen(state: AppState) {
                             fontSize = 27.sp,
                             fontWeight = FontWeight.W700,
                             lineHeight = 34.sp
+                        ),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            autoCorrect = state.settings.spellcheck
                         ),
                         cursorBrush = SolidColor(c.accent),
                         modifier = Modifier.fillMaxWidth().then(titleFocusModifier)
@@ -1248,8 +1270,14 @@ fun EditorScreen(state: AppState) {
             }
         ) {
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FieldBox("Alamat tautan", linkUrl, { linkUrl = it }, KeyboardType.Uri)
-                FieldBox("Teks tampilan (opsional)", linkLabel, { linkLabel = it }, KeyboardType.Text)
+                FieldBox(
+                    "Alamat tautan", linkUrl, { linkUrl = it }, KeyboardType.Uri,
+                    state.settings.spellcheck
+                )
+                FieldBox(
+                    "Teks tampilan (opsional)", linkLabel, { linkLabel = it }, KeyboardType.Text,
+                    state.settings.spellcheck
+                )
             }
         }
     }
@@ -1280,8 +1308,14 @@ fun EditorScreen(state: AppState) {
             }
         ) {
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FieldBox("Baris (1-12)", tableRows, { tableRows = it }, KeyboardType.Number)
-                FieldBox("Kolom (1-8)", tableCols, { tableCols = it }, KeyboardType.Number)
+                FieldBox(
+                    "Baris (1-12)", tableRows, { tableRows = it }, KeyboardType.Number,
+                    state.settings.spellcheck
+                )
+                FieldBox(
+                    "Kolom (1-8)", tableCols, { tableCols = it }, KeyboardType.Number,
+                    state.settings.spellcheck
+                )
                 SwitchRow("Baris pertama sebagai judul kolom", checked = tableHeader, onChange = { tableHeader = it })
                 Text("Gunakan Enter untuk pindah ke baris berikutnya.", color = c.text3, fontSize = 11.sp)
             }
@@ -1408,7 +1442,10 @@ fun EditorScreen(state: AppState) {
                         steps = 14
                     )
                     Spacer(Modifier.height(8.dp))
-                    FieldBox("Deskripsi gambar", imageAlt, { imageAlt = it }, KeyboardType.Text)
+                    FieldBox(
+                        "Deskripsi gambar", imageAlt, { imageAlt = it }, KeyboardType.Text,
+                        state.settings.spellcheck
+                    )
                     Spacer(Modifier.height(12.dp))
                     TextActionButton(
                         "Hapus gambar dari catatan",
@@ -1796,7 +1833,13 @@ private fun ToolButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 }
 
 @Composable
-private fun FieldBox(label: String, value: String, onChange: (String) -> Unit, keyboard: KeyboardType) {
+private fun FieldBox(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    keyboard: KeyboardType,
+    spellcheck: Boolean = true
+) {
     val c = CatatanTheme.colors
     Column {
         Text(label, color = c.text3, fontSize = 11.5.sp)
@@ -1805,7 +1848,10 @@ private fun FieldBox(label: String, value: String, onChange: (String) -> Unit, k
             value = value,
             onValueChange = onChange,
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = keyboard,
+                autoCorrect = spellcheck
+            ),
             textStyle = TextStyle(color = c.text, fontSize = 14.sp),
             cursorBrush = SolidColor(c.accent),
             modifier = Modifier

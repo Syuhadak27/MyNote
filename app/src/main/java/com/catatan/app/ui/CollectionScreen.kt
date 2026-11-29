@@ -139,7 +139,7 @@ fun CollectionScreen(state: AppState) {
                         AppIconButton(
                             icon = Icons.Filled.CheckCircle,
                             contentDescription = "Semua",
-                            onClick = { state.selectAll(shown.map { it.id }) }
+                            onClick = { state.selectAll(sorted.map { it.id }) }
                         )
                         TextActionButton("Batal", onClick = { state.exitSelection() })
                     }
@@ -234,6 +234,7 @@ fun CollectionScreen(state: AppState) {
                             state = state,
                             isTrash = isTrash,
                             swipeEnabled = settings.swipeActions,
+                            hapticsEnabled = settings.haptics,
                             limit = limit,
                             total = sorted.size,
                             onLoadMore = { limit += PAGE_SIZE }
@@ -245,6 +246,7 @@ fun CollectionScreen(state: AppState) {
                             state = state,
                             isTrash = isTrash,
                             swipeEnabled = settings.swipeActions,
+                            hapticsEnabled = settings.haptics,
                             limit = limit,
                             total = sorted.size,
                             onLoadMore = { limit += PAGE_SIZE }
@@ -279,6 +281,7 @@ private fun ListList(
     state: AppState,
     isTrash: Boolean,
     swipeEnabled: Boolean,
+    hapticsEnabled: Boolean = true,
     limit: Int,
     total: Int,
     onLoadMore: () -> Unit
@@ -319,6 +322,7 @@ private fun ListList(
                         selectionMode = state.selectionMode,
                         selected = state.selected.contains(note.id),
                         swipeEnabled = swipeEnabled,
+                        hapticsEnabled = hapticsEnabled,
                         isTrash = isTrash,
                         onOpen = { state.openNote(note) },
                         onToggleSelect = { state.toggleSelect(note.id) },
@@ -356,6 +360,7 @@ private fun GridList(
     state: AppState,
     isTrash: Boolean,
     swipeEnabled: Boolean,
+    hapticsEnabled: Boolean = true,
     limit: Int,
     total: Int,
     onLoadMore: () -> Unit
@@ -398,6 +403,7 @@ private fun GridList(
                                 selectionMode = state.selectionMode,
                                 selected = state.selected.contains(note.id),
                                 swipeEnabled = swipeEnabled,
+                                hapticsEnabled = hapticsEnabled,
                                 isTrash = isTrash,
                                 onOpen = { state.openNote(note) },
                                 onToggleSelect = { state.toggleSelect(note.id) },

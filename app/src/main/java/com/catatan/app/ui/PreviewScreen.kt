@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -52,6 +54,7 @@ import com.catatan.app.data.HtmlCodec
 import com.catatan.app.data.Mark
 import com.catatan.app.data.MarkType
 import com.catatan.app.ui.theme.CatatanTheme
+import com.catatan.app.ui.theme.fontFamilyOf
 import com.catatan.app.ui.theme.parseHex
 import com.catatan.app.util.fmtDateTime
 import com.catatan.app.util.relativeTime
@@ -95,10 +98,22 @@ fun PreviewScreen(state: AppState) {
             val blocks = remember(note.content) { HtmlCodec.parse(note.content) }
             val checks = remember(note.content) { HtmlCodec.countChecklist(note.content) }
 
+            ProvideTextStyle(
+                TextStyle(fontFamily = fontFamilyOf(note.font ?: store.settings.editorFont))
+            ) {
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .then(
+                        if (note.color != null) {
+                            Modifier.background(parseHex(note.color ?: "#5b7cfa").copy(alpha = 0.12f))
+                        } else Modifier
+                    )
+                    .paperBackground(
+                        note.paper,
+                        c.text3.copy(alpha = if (c.isDark) 0.28f else 0.22f)
+                    ),
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
             ) {
                 item(key = "header") {
@@ -169,6 +184,7 @@ fun PreviewScreen(state: AppState) {
                     )
                     Spacer(Modifier.height(26.dp))
                 }
+            }
             }
 
             Row(

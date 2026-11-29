@@ -33,7 +33,7 @@ class CatatanApp : Application() {
         if (uid != null && authManager.pendingUid == null) repo.switchScope(uid)
 
         MediaStore.init(this, repo.mediaDirName)
-        MediaStore.prune(repo.current.notes)
+        MediaStore.prune(repo.current.notes, repo.current.revisions)
         syncManager = SyncManager(this, repo, authManager)
         if (repo.current.settings.autoPurgeTrash) repo.purgeExpiredTrash()
     }
