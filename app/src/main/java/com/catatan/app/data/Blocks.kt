@@ -17,12 +17,14 @@ data class Mark(
 )
 
 data class CheckItem(
+    val id: String = uid(),
     val text: String = "",
     val done: Boolean = false,
     val marks: List<Mark> = emptyList()
 )
 
 data class ListItem(
+    val id: String = uid(),
     val text: String = "",
     val marks: List<Mark> = emptyList()
 )

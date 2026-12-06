@@ -15,16 +15,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,6 +37,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -83,6 +86,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key as composeKey
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,20 +97,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
@@ -161,6 +177,9 @@ private data class BlockPatch(
 
 private data class NoteStats(val plain: String, val words: Int, val minutes: Int)
 
+/** Target fokus yang diminta setelah blok/item baru dibuat. */
+private data class EditorFocusTarget(val blockId: String, val itemId: String? = null)
+
 private fun diffPatch(old: List<Block>, new: List<Block>): BlockPatch {
     var start = 0
     while (start < old.size && start < new.size &&
@@ -204,6 +223,7 @@ fun EditorScreen(state: AppState) {
     var saveStatus by remember(noteId, reloadKey) { mutableStateOf("saved") }
     var focusIndex by remember(noteId, reloadKey) { mutableIntStateOf(-1) }
     var focusedBlockId by remember(noteId, reloadKey) { mutableStateOf<String?>(null) }
+    var pendingFocus by remember(noteId, reloadKey) { mutableStateOf<EditorFocusTarget?>(null) }
     var selection by remember(noteId, reloadKey) { mutableStateOf(0..0) }
     var focusMode by remember { mutableStateOf(false) }
     var tagInput by remember { mutableStateOf("") }
@@ -237,6 +257,7 @@ fun EditorScreen(state: AppState) {
     var findIndex by remember { mutableIntStateOf(0) }
     var blockMenuId by remember { mutableStateOf<String?>(null) }
     val findBring = remember { BringIntoViewRequester() }
+    val editorList = remember(noteId, reloadKey) { LazyListState() }
 
     // Pastikan field yang sedang diketik tetap terlihat saat keyboard muncul.
     val titleBring = remember { BringIntoViewRequester() }
@@ -280,6 +301,19 @@ fun EditorScreen(state: AppState) {
 
     LaunchedEffect(findIndex, findMatches) {
         if (findMatches.isNotEmpty()) runCatching { findBring.bringIntoView() }
+    }
+
+    // Pastikan blok baru sudah ter-compose sebelum fokus diminta.
+    LaunchedEffect(pendingFocus) {
+        val target = pendingFocus ?: return@LaunchedEffect
+        val blockIndex = blocks.indexOfFirst { it.id == target.blockId }
+        if (blockIndex < 0) {
+            pendingFocus = null
+            return@LaunchedEffect
+        }
+        val listIndex = blockIndex + 1 // item 0 adalah judul
+        val visible = editorList.layoutInfo.visibleItemsInfo.any { it.index == listIndex }
+        if (!visible) editorList.animateScrollToItem(listIndex)
     }
 
     fun persist() {
@@ -340,6 +374,7 @@ fun EditorScreen(state: AppState) {
         redoStack = redoStack + patch
         blocks = patch.backward(blocks)
         undoStack = undoStack.dropLast(1)
+        pendingFocus = null
         saveStatus = "saving"
     }
 
@@ -349,13 +384,28 @@ fun EditorScreen(state: AppState) {
         undoStack = undoStack + patch
         blocks = patch.forward(blocks)
         redoStack = redoStack.dropLast(1)
+        pendingFocus = null
         saveStatus = "saving"
     }
 
+    fun focusTargetFor(block: Block): EditorFocusTarget? = when (block) {
+        is Block.Checklist -> block.items.firstOrNull()?.let { EditorFocusTarget(block.id, it.id) }
+        is Block.BulletList -> block.items.firstOrNull()?.let { EditorFocusTarget(block.id, it.id) }
+        is Block.NumberedList -> block.items.firstOrNull()?.let { EditorFocusTarget(block.id, it.id) }
+        is Block.Paragraph, is Block.Heading, is Block.Quote, is Block.Code ->
+            EditorFocusTarget(block.id)
+        else -> null
+    }
+
     fun insertBlocks(newBlocks: List<Block>) {
-        if (newBlocks.isEmpty()) return
+        if (locked || newBlocks.isEmpty()) return
         val at = if (resolvedFocusIndex() in blocks.indices) resolvedFocusIndex() + 1 else blocks.size
         commitBlocks(blocks.toMutableList().also { it.addAll(at, newBlocks) })
+        val target = focusTargetFor(newBlocks.first()) ?: return
+        pendingFocus = target
+        focusedBlockId = target.blockId
+        focusIndex = at
+        selection = 0..0
     }
 
     fun replaceBlock(index: Int, block: Block) {
@@ -389,6 +439,7 @@ fun EditorScreen(state: AppState) {
         commitBlocks(blocks.toMutableList().also { it.removeAt(index) })
         focusIndex = -1
         if (focusedBlockId == removed.id) focusedBlockId = null
+        if (pendingFocus?.blockId == removed.id) pendingFocus = null
     }
 
     fun applyMark(type: MarkType, value: String? = null) {
@@ -432,6 +483,13 @@ fun EditorScreen(state: AppState) {
         val i = resolvedFocusIndex()
         if (i !in blocks.indices) return
         val b = blocks[i]
+        // Jangan ubah blok non-teks (checklist/list/tabel/gambar) menjadi paragraf kosong.
+        if (b !is Block.Paragraph && b !is Block.Heading &&
+            b !is Block.Quote && b !is Block.Code
+        ) {
+            styleDialog = false
+            return
+        }
         val text = textOf(b) ?: ""
         val marks = marksOf(b) ?: emptyList()
         val next = when (style) {
@@ -733,7 +791,7 @@ fun EditorScreen(state: AppState) {
             Spacer(Modifier.height(8.dp))
 
             // Tag
-            if (tags.isNotEmpty() || tagInput.isNotEmpty()) {
+            if (tags.isNotEmpty() || (tagInput.isNotEmpty() && !locked)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
@@ -748,57 +806,58 @@ fun EditorScreen(state: AppState) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("#$tag", color = c.accentStrong, fontSize = 11.sp)
-                            Spacer(Modifier.width(4.dp))
-                            Box(
-                                Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .clickable { if (!locked) tags = tags - tag },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = "Hapus tag",
-                                    tint = c.accentStrong,
-                                    modifier = Modifier.size(10.dp)
-                                )
+                            if (!locked) {
+                                Spacer(Modifier.width(4.dp))
+                                Box(
+                                    Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .clickable { tags = tags - tag },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Hapus tag",
+                                        tint = c.accentStrong,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                }
                             }
                         }
                     }
-                    BasicTextField(
-                        value = tagInput,
-                        onValueChange = { value ->
-                            if (!locked) {
+                    if (!locked) {
+                        BasicTextField(
+                            value = tagInput,
+                            onValueChange = { value ->
                                 if (value.contains(',') || value.contains('\n')) {
                                     addTag(value.replace(',', ' ').trim())
                                 } else {
                                     tagInput = value
                                 }
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(color = c.text, fontSize = 11.5.sp),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                autoCorrect = state.settings.spellcheck
+                            ),
+                            cursorBrush = SolidColor(c.accent),
+                            modifier = Modifier
+                                .width(96.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(c.surface)
+                                .border(1.dp, c.border, RoundedCornerShape(99.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) { inner ->
+                            if (tagInput.isEmpty()) {
+                                Text("+ Tambah tag", color = c.text3, fontSize = 11.sp)
                             }
-                        },
-                        singleLine = true,
-                        readOnly = locked,
-                        textStyle = TextStyle(color = c.text, fontSize = 11.5.sp),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Text,
-                            autoCorrect = state.settings.spellcheck
-                        ),
-                        cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier
-                            .width(96.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(c.surface)
-                            .border(1.dp, c.border, RoundedCornerShape(99.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) { inner ->
-                        if (tagInput.isEmpty()) {
-                            Text("+ Tambah tag", color = c.text3, fontSize = 11.sp)
+                            inner()
                         }
-                        inner()
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-            } else {
+            } else if (!locked) {
                 TextActionButton("+ Tambah tag", onClick = { tagInput = " " }, accent = true)
             }
 
@@ -823,7 +882,7 @@ fun EditorScreen(state: AppState) {
                     .border(1.dp, c.border, RoundedCornerShape(20.dp))
                     .padding(16.dp)
             ) {
-                LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                LazyColumn(state = editorList, modifier = Modifier.fillMaxWidth()) {
                     item(key = "title") {
                     BasicTextField(
                         value = title,
@@ -880,30 +939,42 @@ fun EditorScreen(state: AppState) {
                             findMark = markHere,
                             findBring = findBring,
                             isFocused = focusedBlockId == block.id,
+                            pendingFocus = pendingFocus,
+                            onFocusHandled = { pendingFocus = null },
                             onBlockMenu = { blockMenuId = block.id },
                             selection = selection,
                             onSelection = { range ->
-                                selection = range
-                                focusIndex = index
-                                focusedBlockId = blocks.getOrNull(index)?.id
+                                // Saat Enter memindah fokus ke blok baru, jangan biarkan
+                                // callback dari blok lama menimpa target fokus.
+                                val pending = pendingFocus
+                                if (pending == null || pending.blockId == block.id) {
+                                    selection = range
+                                    focusIndex = index
+                                    focusedBlockId = block.id
+                                }
                             },
                             onTextChange = { newText ->
                                 val b = blocks[index]
                                 val old = textOf(b) ?: ""
                                 val marks = marksOf(b) ?: emptyList()
 
-                                // Opsi "Entar buat blok baru": Enter memisah paragraf.
-                                if (state.settings.enterCreatesBlock && newText.contains('\n')) {
-                                    val parts = newText.split('\n', limit = 2)
-                                    val head = parts[0]
-                                    val tail = parts.getOrElse(1) { "" }
+                                // Opsi "Enter buat blok baru": pecah hanya di newline yang baru
+                                // disisipkan, bukan di newline lama saat caret dipindah.
+                                val newlineAt = if (state.settings.enterCreatesBlock) {
+                                    insertedNewlineIndex(old, newText)
+                                } else null
+                                if (newlineAt != null) {
+                                    val head = newText.substring(0, newlineAt)
+                                    val tail = newText.substring(newlineAt + 1)
                                     val newBlock = Block.Paragraph(text = tail)
                                     val next = blocks.toMutableList()
                                     next[index] = withMarks(b, head, shiftMarks(marks, old, head))
                                     next.add(index + 1, newBlock)
                                     commitBlocks(next)
                                     focusedBlockId = newBlock.id
+                                    focusIndex = index + 1
                                     selection = 0..0
+                                    pendingFocus = EditorFocusTarget(newBlock.id)
                                 } else {
                                     val nextMarks = shiftMarks(marks, old, newText)
                                     commitBlocks(
@@ -953,15 +1024,22 @@ fun EditorScreen(state: AppState) {
                                 val b = blocks[index]
                                 if (b is Block.Checklist) {
                                     val items = b.items.toMutableList()
-                                    items.add(itemIndex + 1, CheckItem())
+                                    val newItem = CheckItem()
+                                    items.add(itemIndex + 1, newItem)
                                     commitBlocks(blocks.toMutableList().also { it[index] = b.copy(items = items) })
+                                    focusIndex = index
+                                    focusedBlockId = b.id
+                                    pendingFocus = EditorFocusTarget(b.id, newItem.id)
                                 }
                             },
                             onCheckBackspace = { itemIndex ->
                                 val b = blocks[index]
-                                if (b is Block.Checklist && b.items.size > 1 && b.items[itemIndex].text.isEmpty()) {
+                                if (b is Block.Checklist && b.items.size > 1 &&
+                                    itemIndex in b.items.indices && b.items[itemIndex].text.isEmpty()
+                                ) {
                                     val items = b.items.toMutableList()
-                                    items.removeAt(itemIndex)
+                                    val removed = items.removeAt(itemIndex)
+                                    if (pendingFocus?.itemId == removed.id) pendingFocus = null
                                     commitBlocks(blocks.toMutableList().also { it[index] = b.copy(items = items) })
                                 }
                             },
@@ -993,13 +1071,17 @@ fun EditorScreen(state: AppState) {
                                     else -> null
                                 }
                                 if (items != null) {
-                                    items.add(itemIndex + 1, ListItem())
+                                    val newItem = ListItem()
+                                    items.add(itemIndex + 1, newItem)
                                     val next = when (b) {
                                         is Block.BulletList -> b.copy(items = items)
                                         is Block.NumberedList -> b.copy(items = items)
                                         else -> b
                                     }
                                     commitBlocks(blocks.toMutableList().also { it[index] = next })
+                                    focusIndex = index
+                                    focusedBlockId = b.id
+                                    pendingFocus = EditorFocusTarget(b.id, newItem.id)
                                 }
                             },
                             onTableCell = { row, col, newText ->
@@ -1504,6 +1586,21 @@ private fun withMarks(block: Block, text: String, marks: List<Mark>): Block = wh
     else -> block
 }
 
+/** Indeks newline pertama yang baru disisipkan antara [old] dan [new], atau null. */
+private fun insertedNewlineIndex(old: String, new: String): Int? {
+    var prefix = 0
+    while (prefix < old.length && prefix < new.length && old[prefix] == new[prefix]) prefix++
+    var suffix = 0
+    while (suffix < old.length - prefix && suffix < new.length - prefix &&
+        old[old.length - 1 - suffix] == new[new.length - 1 - suffix]
+    ) suffix++
+    val end = new.length - suffix
+    for (i in prefix until end) {
+        if (new[i] == '\n') return i
+    }
+    return null
+}
+
 private fun shiftMarks(marks: List<Mark>, old: String, new: String): List<Mark> {
     var prefix = 0
     while (prefix < old.length && prefix < new.length && old[prefix] == new[prefix]) prefix++
@@ -1512,15 +1609,26 @@ private fun shiftMarks(marks: List<Mark>, old: String, new: String): List<Mark> 
         old[old.length - 1 - suffix] == new[new.length - 1 - suffix]
     ) suffix++
     val delta = new.length - old.length
-    val tail = old.length - suffix
+    val oldEditEnd = old.length - suffix
+    val newEditEnd = new.length - suffix
     return marks.mapNotNull { m ->
         when {
+            // Seluruh mark sebelum area yang berubah.
             m.end <= prefix -> m
-            m.start >= tail -> m.copy(start = m.start + delta, end = m.end + delta)
-            m.start < prefix && m.end > tail -> m.copy(start = 0, end = new.length)
+            // Seluruh mark sesudah area yang berubah.
+            m.start >= oldEditEnd -> m.copy(start = m.start + delta, end = m.end + delta)
+            // Mark berada di dalam teks yang dihapus/diganti.
+            m.start >= prefix && m.end <= oldEditEnd -> null
+            // Mark menyeberangi seluruh area yang berubah.
+            m.start < prefix && m.end > oldEditEnd ->
+                m.copy(start = m.start, end = (m.end + delta).coerceAtLeast(prefix))
+            // Mark mulai sebelum area berubah dan berakhir di dalamnya.
             m.start < prefix -> m.copy(end = prefix)
-            m.end > tail -> m.copy(start = new.length - suffix, end = new.length)
-            else -> m.copy(start = m.start + delta, end = m.end + delta)
+            // Mark mulai di dalam area berubah dan berakhir sesudahnya.
+            else -> m.copy(
+                start = newEditEnd,
+                end = (m.end + delta).coerceAtLeast(newEditEnd)
+            )
         }
     }.filter { it.end > it.start && it.start >= 0 && it.end <= new.length }
 }
@@ -1572,6 +1680,8 @@ private fun BlockView(
     findMark: Mark?,
     findBring: BringIntoViewRequester,
     isFocused: Boolean,
+    pendingFocus: EditorFocusTarget?,
+    onFocusHandled: () -> Unit,
     onBlockMenu: () -> Unit,
     selection: IntRange,
     onSelection: (IntRange) -> Unit,
@@ -1587,6 +1697,7 @@ private fun BlockView(
     onTableCell: (Int, Int, String) -> Unit
 ) {
     val c = CatatanTheme.colors
+    val density = LocalDensity.current
     val bringRequester = remember { BringIntoViewRequester() }
     val blockScope = rememberCoroutineScope()
     val focusBring = Modifier
@@ -1610,6 +1721,34 @@ private fun BlockView(
             }
             val effectiveMarks = if (findMark == null) marks else marks + findMark
             val annotated = styled(text, effectiveMarks, c.text)
+            val focusRequester = remember { FocusRequester() }
+            var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+            var hasFocus by remember { mutableStateOf(false) }
+            val caretBring = remember { BringIntoViewRequester() }
+            // Baca inset IME hanya saat blok fokus agar blok lain tidak ikut recompose.
+            val imeBottom = if (hasFocus) WindowInsets.ime.getBottom(density) else 0
+
+            LaunchedEffect(pendingFocus, textLayout) {
+                if (pendingFocus?.blockId == block.id && pendingFocus?.itemId == null) {
+                    val ok = runCatching { focusRequester.requestFocus() }.isSuccess
+                    if (ok) onFocusHandled()
+                }
+            }
+
+            // Geser LazyColumn agar caret tetap terlihat, termasuk saat keyboard muncul.
+            LaunchedEffect(hasFocus, text, selection.first, selection.last, textLayout, imeBottom) {
+                if (!hasFocus) return@LaunchedEffect
+                val layout = textLayout ?: return@LaunchedEffect
+                val offset = selection.last.coerceIn(0, layout.layoutInput.text.length)
+                val caret = layout.getCursorRect(offset)
+                val pad = with(density) { 20.dp.toPx() }
+                runCatching {
+                    caretBring.bringIntoView(
+                        Rect(caret.left, caret.top - pad, caret.right, caret.bottom + pad)
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1655,7 +1794,12 @@ private fun BlockView(
                             lineHeight = (fontSize * 1.5).sp
                         ),
                         cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier.fillMaxWidth().then(focusBring)
+                        onTextLayout = { textLayout = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .onFocusChanged { hasFocus = it.isFocused }
+                            .bringIntoViewRequester(caretBring)
                     )
                     if (isFocused && !readOnly) {
                         Row(
@@ -1676,47 +1820,51 @@ private fun BlockView(
 
         is Block.Checklist -> Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
             block.items.forEachIndexed { itemIndex, item ->
-                Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .size(21.dp)
-                            .padding(top = 3.dp)
-                            .clip(CircleShape)
-                            .background(if (item.done) c.accent else Color.Transparent)
-                            .border(
-                                if (item.done) 0.dp else 1.8.dp,
-                                if (item.done) c.accent else c.borderStrong,
-                                CircleShape
-                            )
-                            .clickable { onCheckToggle(itemIndex) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (item.done) {
-                            Icon(Icons.Filled.Check, null, tint = c.accentFg, modifier = Modifier.size(12.dp))
+                composeKey(item.id) {
+                    val itemFocus = remember(item.id) { FocusRequester() }
+                    Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .size(21.dp)
+                                .padding(top = 3.dp)
+                                .clip(CircleShape)
+                                .background(if (item.done) c.accent else Color.Transparent)
+                                .border(
+                                    if (item.done) 0.dp else 1.8.dp,
+                                    if (item.done) c.accent else c.borderStrong,
+                                    CircleShape
+                                )
+                                .clickable { onCheckToggle(itemIndex) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (item.done) {
+                                Icon(Icons.Filled.Check, null, tint = c.accentFg, modifier = Modifier.size(12.dp))
+                            }
                         }
+                        Spacer(Modifier.width(8.dp))
+                        RichTextField(
+                            identity = item.id,
+                            text = item.text,
+                            marks = item.marks,
+                            baseColor = if (item.done) c.text3 else c.text,
+                            readOnly = readOnly,
+                            textStyle = TextStyle(
+                                fontSize = fontSize.sp,
+                                fontFamily = fontFamily,
+                                lineHeight = (fontSize * 1.45).sp,
+                                textDecoration = if (item.done) TextDecoration.LineThrough else null
+                            ),
+                            modifier = Modifier.weight(1f),
+                            focusRequester = itemFocus,
+                            shouldRequestFocus = pendingFocus?.blockId == block.id &&
+                                pendingFocus?.itemId == item.id,
+                            onFocusHandled = onFocusHandled,
+                            onFocusChange = { focused -> if (focused) onSelection(0..0) },
+                            onTextChange = { onCheckText(itemIndex, it) },
+                            onEnter = { onCheckEnter(itemIndex) },
+                            onEmptyBackspace = { if (itemIndex > 0) onCheckBackspace(itemIndex) }
+                        )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    val annotatedItem = styled(
-                        item.text,
-                        item.marks,
-                        if (item.done) c.text3 else c.text
-                    )
-                    BasicTextField(
-                        value = TextFieldValue(annotatedString = annotatedItem),
-                        onValueChange = { value ->
-                            onCheckText(itemIndex, value.text)
-                            if (value.text.isEmpty() && itemIndex > 0) onCheckBackspace(itemIndex)
-                        },
-                        readOnly = readOnly,
-                        textStyle = TextStyle(
-                            fontSize = fontSize.sp,
-                            fontFamily = fontFamily,
-                            lineHeight = (fontSize * 1.45).sp,
-                            textDecoration = if (item.done) TextDecoration.LineThrough else null
-                        ),
-                        cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier.weight(1f).then(focusBring)
-                    )
                 }
             }
         }
@@ -1729,26 +1877,36 @@ private fun BlockView(
             }
             Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                 items.forEachIndexed { itemIndex, item ->
-                    Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            if (block is Block.BulletList) "•" else "${itemIndex + 1}.",
-                            color = c.accentStrong,
-                            fontSize = fontSize.sp,
-                            modifier = Modifier.width(22.dp)
-                        )
-                        val annotatedListItem = styled(item.text, item.marks, c.text)
-                        BasicTextField(
-                            value = TextFieldValue(annotatedString = annotatedListItem),
-                            onValueChange = { value -> onListItemText(itemIndex, value.text) },
-                            readOnly = readOnly,
-                            textStyle = TextStyle(
+                    composeKey(item.id) {
+                        val itemFocus = remember(item.id) { FocusRequester() }
+                        Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                if (block is Block.BulletList) "•" else "${itemIndex + 1}.",
+                                color = c.accentStrong,
                                 fontSize = fontSize.sp,
-                                fontFamily = fontFamily,
-                                lineHeight = (fontSize * 1.45).sp
-                            ),
-                            cursorBrush = SolidColor(c.accent),
-                            modifier = Modifier.weight(1f).then(focusBring)
-                        )
+                                modifier = Modifier.width(22.dp)
+                            )
+                            RichTextField(
+                                identity = item.id,
+                                text = item.text,
+                                marks = item.marks,
+                                baseColor = c.text,
+                                readOnly = readOnly,
+                                textStyle = TextStyle(
+                                    fontSize = fontSize.sp,
+                                    fontFamily = fontFamily,
+                                    lineHeight = (fontSize * 1.45).sp
+                                ),
+                                modifier = Modifier.weight(1f),
+                                focusRequester = itemFocus,
+                                shouldRequestFocus = pendingFocus?.blockId == block.id &&
+                                    pendingFocus?.itemId == item.id,
+                                onFocusHandled = onFocusHandled,
+                                onFocusChange = { focused -> if (focused) onSelection(0..0) },
+                                onTextChange = { onListItemText(itemIndex, it) },
+                                onEnter = { onListEnter(itemIndex) }
+                            )
+                        }
                     }
                 }
             }
@@ -1817,6 +1975,7 @@ private fun BlockView(
                             modifier = Modifier
                                 .weight(1f)
                                 .then(focusBring)
+                                .onFocusChanged { if (it.isFocused) onSelection(0..0) }
                                 .background(if (block.header && r == 0) c.surface2 else Color.Transparent)
                                 .padding(8.dp)
                         )
@@ -1825,6 +1984,117 @@ private fun BlockView(
             }
         }
     }
+}
+
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+private fun RichTextField(
+    identity: String,
+    text: String,
+    marks: List<Mark>,
+    baseColor: Color,
+    readOnly: Boolean,
+    textStyle: TextStyle,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    shouldRequestFocus: Boolean = false,
+    onFocusHandled: () -> Unit = {},
+    onFocusChange: (Boolean) -> Unit = {},
+    onTextChange: (String) -> Unit,
+    onEnter: (() -> Unit)? = null,
+    onEmptyBackspace: (() -> Unit)? = null
+) {
+    val c = CatatanTheme.colors
+    val density = LocalDensity.current
+    val annotated = styled(text, marks, baseColor)
+    var value by remember(identity) {
+        mutableStateOf(
+            TextFieldValue(
+                annotatedString = annotated,
+                selection = TextRange(text.length)
+            )
+        )
+    }
+    var textLayout by remember(identity) { mutableStateOf<TextLayoutResult?>(null) }
+    var hasFocus by remember(identity) { mutableStateOf(false) }
+    val caretBring = remember(identity) { BringIntoViewRequester() }
+    // Baca inset IME hanya saat field fokus agar item lain tidak ikut recompose.
+    val imeBottom = if (hasFocus) WindowInsets.ime.getBottom(density) else 0
+
+    // Sinkronkan teks/marks dari luar tanpa mereset posisi caret.
+    LaunchedEffect(text, marks, baseColor, annotated) {
+        if (value.text != text) {
+            val start = value.selection.start.coerceIn(0, text.length)
+            val end = value.selection.end.coerceIn(0, text.length)
+            value = TextFieldValue(annotatedString = annotated, selection = TextRange(start, end))
+        } else if (value.annotatedString != annotated) {
+            value = value.copy(annotatedString = annotated)
+        }
+    }
+
+    LaunchedEffect(shouldRequestFocus, textLayout) {
+        if (shouldRequestFocus && focusRequester != null) {
+            val ok = runCatching { focusRequester.requestFocus() }.isSuccess
+            if (ok) onFocusHandled()
+        }
+    }
+
+    // Jaga caret tetap terlihat saat mengetik / keyboard muncul.
+    LaunchedEffect(hasFocus, value.selection, value.text, textLayout, imeBottom) {
+        if (!hasFocus) return@LaunchedEffect
+        val layout = textLayout ?: return@LaunchedEffect
+        val offset = value.selection.max.coerceIn(0, layout.layoutInput.text.length)
+        val caret = layout.getCursorRect(offset)
+        val pad = with(density) { 20.dp.toPx() }
+        runCatching {
+            caretBring.bringIntoView(
+                Rect(caret.left, caret.top - pad, caret.right, caret.bottom + pad)
+            )
+        }
+    }
+
+    val enterHandler = onEnter?.takeIf { !readOnly }
+    val focusModifier = if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
+    BasicTextField(
+        value = value,
+        onValueChange = { next ->
+            val previousText = value.text
+            value = next
+            if (next.text != previousText) {
+                onTextChange(next.text)
+                if (next.text.isEmpty()) onEmptyBackspace?.invoke()
+            }
+        },
+        readOnly = readOnly,
+        textStyle = textStyle,
+        cursorBrush = SolidColor(c.accent),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Text,
+            imeAction = if (enterHandler != null) ImeAction.Next else ImeAction.Default
+        ),
+        keyboardActions = KeyboardActions(onNext = { enterHandler?.invoke() }),
+        onTextLayout = { textLayout = it },
+        modifier = modifier
+            .then(focusModifier)
+            .onFocusChanged { state ->
+                hasFocus = state.isFocused
+                onFocusChange(state.isFocused)
+            }
+            .bringIntoViewRequester(caretBring)
+            .then(
+                if (enterHandler != null) {
+                    Modifier.onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            event.key == Key.Enter &&
+                            !event.isShiftPressed
+                        ) {
+                            enterHandler()
+                            true
+                        } else false
+                    }
+                } else Modifier
+            )
+    )
 }
 
 @Composable
