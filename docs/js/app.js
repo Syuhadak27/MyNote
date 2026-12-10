@@ -21,7 +21,13 @@
   const $app = () => document.getElementById('app');
 
   /* ---------------- penyimpanan ---------------- */
-  CN.persist = function () { return CN.saveStore(st.scope, st.store); };
+  CN.persist = function () {
+    const ok = CN.saveStore(st.scope, st.store);
+    /* Setiap perubahan (CRUD catatan, folder, sampah, pengaturan) dijadwalkan
+       untuk sinkronisasi otomatis, bukan hanya simpanan dari editor. */
+    try { if (ok && CN.Sync && CN.Sync.schedule) CN.Sync.schedule(); } catch (_) {}
+    return ok;
+  };
   CN.replaceStore = function (store) {
     st.store = CN.normalizeStore(store);
     CN.persist();
@@ -1024,6 +1030,17 @@
     } catch (_) {}
   }
 
+  /* Tarik perubahan dari cloud saat halaman kembali aktif (mirip onResume
+     di Android), supaya perubahan dari APK muncul tanpa reload. */
+  function pullOnResume() {
+    if (document.hidden || !CN.Sync || !CN.Sync.currentUid()) return;
+    setTimeout(() => {
+      CN.Sync.syncNow()
+        .then(at => { if (at) { st.sync.lastAt = at; st.sync.error = ''; } })
+        .catch(err => { st.sync.error = 'Database: ' + (err.message || 'Gagal sinkronisasi'); });
+    }, 600);
+  }
+
   /* ---------------- boot ---------------- */
   function boot() {
     CN.purgeExpiredTrash(st.store);
@@ -1033,6 +1050,8 @@
     render();
     initPWA();
     if (CN.Sync) CN.Sync.init(CN.onAuthChanged);
+    document.addEventListener('visibilitychange', pullOnResume);
+    window.addEventListener('focus', pullOnResume);
     handleActionParam();
     setTimeout(() => checkUpdate(false), 1800);
   }

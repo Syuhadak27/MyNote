@@ -119,9 +119,15 @@
     },
 
     schedule() {
-      if (!user || !Sync.isAuto()) return;
+      /* busy: jangan jadwalkan ulang saat sync sedang berjalan (mencegah loop
+         karena persist di dalam syncNow). */
+      if (!user || !Sync.isAuto() || busy) return;
       clearTimeout(timer);
-      timer = setTimeout(() => Sync.syncNow(), 4000);
+      timer = setTimeout(() => {
+        Sync.syncNow().catch(err => {
+          if (onChange) onChange(user, 'Database: ' + (err.message || 'Gagal sinkronisasi'));
+        });
+      }, 4000);
     },
 
     async deleteCloud() {
@@ -202,6 +208,7 @@
 
         if (Object.keys(updates).length) await db.ref('users').child(uid).update(updates);
         if (tombstones.length && CN.clearTombstones) CN.clearTombstones(tombstones);
+        if (CN.state && CN.state.sync) { CN.state.sync.lastAt = Date.now(); CN.state.sync.error = ''; }
         return Date.now();
       } finally { busy = false; }
     },
