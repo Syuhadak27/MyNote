@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, master]
     paths:
-      - 'web/**'
+      - 'web2/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -32,10 +32,10 @@ jobs:
         with:
           enablement: true
 
-      - name: Unggah folder web
+      - name: Unggah folder web2
         uses: actions/upload-pages-artifact@v3
         with:
-          path: web
+          path: web2
 
       - name: Deploy ke GitHub Pages
         id: deployment
