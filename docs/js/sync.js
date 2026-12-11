@@ -145,8 +145,7 @@
       try {
         const snap = await db.ref('users').child(uid).once('value');
         const local = CN.state.store;
-        const tombstones = local.tombstones || [];
-        const dropped = (obj, kind) => Object.fromEntries(Object.entries(obj || {}).filter(([id]) => !tombstones.some(t => t.kind === kind && t.id === id)));
+        const localTombstones = local.tombstones || [];
 
         /* PENTING: Android menyimpan `JSON.stringify(item)` sebagai *string* di
            Realtime Database. Tanpa JSON.parse di sini, semua catatan cloud
@@ -163,9 +162,27 @@
           });
           return out;
         };
-        const remoteNotes = dropped(childMap('notes'), 'note');
-        const remoteCats = dropped(childMap('categories'), 'category');
-        const remoteRevs = dropped(childMap('revisions'), 'revision');
+        /* Tombstone dari perangkat lain (disimpan di cloud) supaya hapus
+           permanen ikut tersinkron. */
+        const remoteTombstones = Object.values(childMap('tombstones'))
+          .filter(t => t && t.id)
+          .map(t => ({ id: String(t.id), kind: String(t.kind || 'note'), deletedAt: Number(t.deletedAt || 0) }));
+        const seen = new Set();
+        const tombstones = [...localTombstones, ...remoteTombstones].filter(t => {
+          const key = `${t.kind}|${t.id}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        const noteTombstones = tombstones.filter(t => t.kind === 'note').map(t => t.id);
+        const dropped = (obj, kind) => Object.fromEntries(Object.entries(obj || {}).filter(([id]) => !tombstones.some(t => t.kind === kind && t.id === id)));
+        const rawNotes = childMap('notes');
+        const rawCats = childMap('categories');
+        const rawRevs = childMap('revisions');
+        const remoteNotes = dropped(rawNotes, 'note');
+        const remoteCats = dropped(rawCats, 'category');
+        const remoteRevsAll = dropped(rawRevs, 'revision');
+        const remoteRevs = Object.fromEntries(Object.entries(remoteRevsAll).filter(([, r]) => r && !noteTombstones.includes(r.noteId)));
         const remoteSettingsRaw = snap.child('settings').val();
         let remoteSettings = null;
         try {
@@ -183,13 +200,18 @@
           });
           return Array.from(map.values());
         };
-        const notes = mergeById(local.notes, remoteNotes, 'updatedAt');
-        const categories = mergeById(local.categories, remoteCats, 'updatedAt');
-        const revisions = mergeById(local.revisions, remoteRevs, 'createdAt');
+        const localNotes = local.notes.filter(n => !noteTombstones.includes(n.id));
+        const localCats = local.categories.filter(c => !tombstones.some(t => t.kind === 'category' && t.id === c.id));
+        const localRevs = local.revisions.filter(r => !noteTombstones.includes(r.noteId) && !tombstones.some(t => t.kind === 'revision' && t.id === r.id));
+        const deletedCategoryIds = tombstones.filter(t => t.kind === 'category').map(t => t.id);
+        const notes = mergeById(localNotes, remoteNotes, 'updatedAt')
+          .map(n => deletedCategoryIds.includes(n.categoryId) ? { ...n, categoryId: null } : n);
+        const categories = mergeById(localCats, remoteCats, 'updatedAt');
+        const revisions = mergeById(localRevs, remoteRevs, 'createdAt');
         const settings = !remoteSettings ? local.settings
           : (remoteSettings.settingsUpdatedAt || 0) > (local.settings.settingsUpdatedAt || 0) ? CN.normalizeStore({ settings: remoteSettings }).settings : local.settings;
 
-        const merged = CN.normalizeStore({ notes, categories, revisions, settings, tombstones });
+        const merged = CN.normalizeStore({ notes, categories, revisions, settings, tombstones: localTombstones });
         const changed = stable(merged.notes) !== stable(local.notes)
           || stable(merged.categories) !== stable(local.categories)
           || stable(merged.revisions) !== stable(local.revisions)
@@ -204,10 +226,18 @@
         compare(categories, remoteCats, 'categories');
         compare(revisions, remoteRevs, 'revisions');
         if (!remoteSettingsRaw || stable(remoteSettings) !== stable(settings)) updates.settings = JSON.stringify(settings);
-        tombstones.forEach(t => { const root = { note: 'notes', category: 'categories', revision: 'revisions' }[t.kind]; if (root) updates[`${root}/${t.id}`] = null; });
+        const rawByRoot = { notes: rawNotes, categories: rawCats, revisions: rawRevs };
+        tombstones.forEach(t => {
+          const root = { note: 'notes', category: 'categories', revision: 'revisions' }[t.kind];
+          // Hanya tulis null bila key memang ada (hindari tulis berulang).
+          if (root && rawByRoot[root] && rawByRoot[root][t.id] !== undefined) updates[`${root}/${t.id}`] = null;
+          // Simpan tombstone di cloud sekali agar perangkat lain ikut menghapus.
+          if (!remoteTombstones.some(r => r.kind === t.kind && r.id === t.id)) updates[`tombstones/${t.id}`] = JSON.stringify(t);
+        });
+        Object.entries(remoteRevsAll).forEach(([rid, r]) => { if (r && noteTombstones.includes(r.noteId)) updates[`revisions/${rid}`] = null; });
 
         if (Object.keys(updates).length) await db.ref('users').child(uid).update(updates);
-        if (tombstones.length && CN.clearTombstones) CN.clearTombstones(tombstones);
+        if (localTombstones.length && CN.clearTombstones) CN.clearTombstones(localTombstones);
         if (CN.state && CN.state.sync) { CN.state.sync.lastAt = Date.now(); CN.state.sync.error = ''; }
         return Date.now();
       } finally { busy = false; }

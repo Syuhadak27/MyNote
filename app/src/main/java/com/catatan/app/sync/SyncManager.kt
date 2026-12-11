@@ -9,6 +9,7 @@ import com.catatan.app.data.Note
 import com.catatan.app.data.Repo
 import com.catatan.app.data.Revision
 import com.catatan.app.data.Store
+import com.catatan.app.data.Tombstone
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.FirebaseDatabase
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +65,7 @@ class SyncManager(
     private val noteCache = HashMap<String, Pair<String, Note>>()
     private val categoryCache = HashMap<String, Pair<String, Category>>()
     private val revisionCache = HashMap<String, Pair<String, Revision>>()
+    private val tombstoneCache = HashMap<String, Pair<String, Tombstone>>()
 
     /** Tarik data cloud, gabungkan dengan lokal, lalu dorong yang lebih baru. */
     suspend fun syncNow(): Result<Unit> {
@@ -107,11 +109,22 @@ class SyncManager(
         val snapshot = database.reference.child("users").child(uid).get().await()
 
         val local = repo.current
-        val tombstones = local.tombstones
+
+        /* Tombstone lokal + dari perangkat lain. Tombstone disimpan juga di
+           cloud supaya hapus permanen ikut tersinkron antarperangkat. */
+        val remoteTombstones = decodeChildren(
+            snapshot.child("tombstones"), Tombstone.serializer(), tombstoneCache
+        ).values.toList()
+        val tombstones = (local.tombstones + remoteTombstones)
+            .distinctBy { it.kind to it.id }
+        fun isDeleted(kind: String, id: String) =
+            tombstones.any { it.kind == kind && it.id == id }
+        val deletedNoteIds = tombstones.filter { it.kind == "note" }.map { it.id }.toSet()
+        val deletedCategoryIds = tombstones.filter { it.kind == "category" }.map { it.id }.toSet()
 
         // Item yang dihapus permanen tidak boleh ditarik kembali dari cloud.
         fun <T : Any> dropDeleted(map: Map<String, T>, kind: String): Map<String, T> =
-            map.filterKeys { id -> tombstones.none { it.kind == kind && it.id == id } }
+            map.filterKeys { id -> !isDeleted(kind, id) }
 
         val remoteNotes =
             dropDeleted(decodeChildren(snapshot.child("notes"), Note.serializer(), noteCache), "note")
@@ -119,23 +132,32 @@ class SyncManager(
             decodeChildren(snapshot.child("categories"), Category.serializer(), categoryCache),
             "category"
         )
-        val remoteRevisions = dropDeleted(
-            decodeChildren(snapshot.child("revisions"), Revision.serializer(), revisionCache),
-            "revision"
-        )
+        val remoteRevisionsAll =
+            decodeChildren(snapshot.child("revisions"), Revision.serializer(), revisionCache)
+        val remoteRevisions = remoteRevisionsAll.filterKeys { id ->
+            val rev = remoteRevisionsAll[id]
+            !isDeleted("revision", id) && rev != null && rev.noteId !in deletedNoteIds
+        }
         val remoteSettings = snapshot.child("settings").getValue(String::class.java)
             ?.let { raw -> runCatching { repo.json.decodeFromString(AppSettings.serializer(), raw) }.getOrNull() }
 
+        // Terapkan tombstone ke data lokal (mis. catatan dihapus dari web).
+        val localNotes = local.notes.filter { !isDeleted("note", it.id) }
+        val localCategories = local.categories.filter { !isDeleted("category", it.id) }
+        val localRevisions = local.revisions.filter {
+            !isDeleted("revision", it.id) && it.noteId !in deletedNoteIds
+        }
+
         val mergedNotes = mergeById(
-            local.notes, remoteNotes.values.toList(),
+            localNotes, remoteNotes.values.toList(),
             { it.id }, { it.updatedAt }
-        )
+        ).map { if (it.categoryId != null && it.categoryId in deletedCategoryIds) it.copy(categoryId = null) else it }
         val mergedCategories = mergeById(
-            local.categories, remoteCategories.values.toList(),
+            localCategories, remoteCategories.values.toList(),
             { it.id }, { it.updatedAt }
         )
         val mergedRevisions = mergeById(
-            local.revisions, remoteRevisions.values.toList(),
+            localRevisions, remoteRevisions.values.toList(),
             { it.id }, { it.createdAt }
         )
         val mergedSettings = when {
@@ -149,7 +171,7 @@ class SyncManager(
             categories = mergedCategories,
             revisions = mergedRevisions,
             settings = mergedSettings,
-            tombstones = tombstones
+            tombstones = local.tombstones
         )
         if (merged != local) repo.replaceAll(merged)
 
@@ -183,12 +205,24 @@ class SyncManager(
                 "revision" -> "revisions"
                 else -> return@forEach
             }
-            updates["$root/${t.id}"] = null
+            // Hanya tulis null bila key memang ada (hindari tulis berulang).
+            if (snapshot.child("$root/${t.id}").exists()) updates["$root/${t.id}"] = null
+            // Simpan tombstone di cloud sekali agar perangkat lain ikut menghapus.
+            if (remoteTombstones.none { it.kind == t.kind && it.id == t.id }) {
+                updates["tombstones/${t.id}"] =
+                    repo.json.encodeToString(Tombstone.serializer(), t)
+            }
+        }
+        // Revisi milik catatan yang dihapus permanen ikut dibersihkan di cloud.
+        remoteRevisionsAll.forEach { (id, rev) ->
+            if (rev.noteId in deletedNoteIds && !isDeleted("revision", id)) {
+                updates["revisions/$id"] = null
+            }
         }
         if (updates.isNotEmpty()) {
             database.reference.child("users").child(uid).updateChildren(updates).await()
         }
-        if (tombstones.isNotEmpty()) repo.clearTombstones(tombstones)
+        if (local.tombstones.isNotEmpty()) repo.clearTombstones(local.tombstones)
     }
 
     private fun <T : Any> decodeChildren(
