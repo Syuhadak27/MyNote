@@ -199,6 +199,23 @@
   function newStyle(s = {}) {
     return Object.assign({ bold: false, italic: false, underline: false, strike: false, highlight: null, color: null, link: null }, s);
   }
+  /* Browser menulis warna sebagai rgb()/rgba() atau nama warna, bukan hex.
+     Konversi semuanya ke #rrggbb agar mark COLOR/HIGHLIGHT konsisten. */
+  function toHexColor(value) {
+    const v = String(value || '').trim().toLowerCase();
+    if (!v || v === 'transparent' || v === 'inherit' || v === 'currentcolor') return null;
+    if (/^#[0-9a-f]{3,8}$/.test(v)) return normalizeHex(v);
+    const m = v.match(/^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/);
+    if (m) return '#' + [m[1], m[2], m[3]].map(n => Math.min(255, parseInt(n, 10)).toString(16).padStart(2, '0')).join('');
+    if (/^[a-z]+$/.test(v)) {
+      try {
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.fillStyle = '#000000'; ctx.fillStyle = v;
+        return /^#[0-9a-f]{6}$/.test(ctx.fillStyle) ? ctx.fillStyle : null;
+      } catch (_) { return null; }
+    }
+    return null;
+  }
   function styleFor(base, tag, el) {
     const s = newStyle(base);
     if (tag === 'strong' || tag === 'b') s.bold = true;
@@ -210,16 +227,18 @@
       const href = (el.getAttribute('href') || '').trim();
       if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href) || /^tel:/i.test(href) || href === '#') s.link = href;
     }
-    const attr = (el.getAttribute('style') || '').toLowerCase();
+    const attr = el.getAttribute('style') || '';
     if (attr) {
-      const color = attr.match(/color:\s*(#[0-9a-f]{3,8}|[a-z]+)/);
-      if (color && color[1] !== 'transparent') s.color = normalizeHex(color[1]);
-      const bg = attr.match(/background-color:\s*(#[0-9a-f]{3,8}|[a-z]+)/);
-      if (bg && bg[1] !== 'transparent') s.highlight = normalizeHex(bg[1]);
-      if (/font-weight:\s*(bold|700)/.test(attr)) s.bold = true;
-      if (/font-style:\s*italic/.test(attr)) s.italic = true;
-      if (/text-decoration:\s*underline/.test(attr)) s.underline = true;
-      if (/line-through/.test(attr)) s.strike = true;
+      const bg = attr.match(/background-color:\s*([^;]+)/i);
+      if (bg) { const hex = toHexColor(bg[1]); if (hex) s.highlight = hex; }
+      const withoutBg = attr.replace(/background-color:[^;]+;?/gi, '');
+      const color = withoutBg.match(/(?:^|;)\s*color:\s*([^;]+)/i);
+      if (color) { const hex = toHexColor(color[1]); if (hex) s.color = hex; }
+      const low = attr.toLowerCase();
+      if (/font-weight:\s*(bold|700)/.test(low)) s.bold = true;
+      if (/font-style:\s*italic/.test(low)) s.italic = true;
+      if (/text-decoration:\s*underline/.test(low)) s.underline = true;
+      if (/line-through/.test(low)) s.strike = true;
     }
     return s;
   }

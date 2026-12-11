@@ -55,9 +55,34 @@
     }
     st.editor = null;
   }
+  /* Riwayat browser: setiap layar baru yang dibuka menambah satu entri,
+     sehingga tombol back browser/gesture kembali ke layar sebelumnya
+     (bukan menutup web). */
+  let histDepth = 0;
+  function pushHistory() {
+    histDepth++;
+    try { history.pushState({ catatanDepth: histDepth }, ''); } catch (_) {}
+  }
+  function backAction() {
+    if (st.modal) { closeModal(); return true; }
+    if (st.drawer) { st.drawer = false; render(); return true; }
+    if (st.selection.size) { st.selection.clear(); render(); return true; }
+    if (st.stack.length) { pop(); return true; }
+    return false;
+  }
+  function initHistory() {
+    try { history.replaceState({ catatanDepth: histDepth }, ''); } catch (_) {}
+    window.addEventListener('popstate', (ev) => {
+      const d = (ev.state && ev.state.catatanDepth) || 0;
+      if (d > histDepth) { histDepth = d; return; } /* tombol maju */
+      histDepth = d;
+      if (backAction()) pushHistory();
+    });
+  }
+
   function nav(view, id, replace) {
     leaveEditor();
-    if (!replace && st.screen.name !== 'editor') st.stack.push({ ...st.screen });
+    if (!replace && st.screen.name !== 'editor') { st.stack.push({ ...st.screen }); pushHistory(); }
     st.screen = { name: view, id: id || null };
     st.selection.clear(); st.drawer = false; st.quick = 'all'; st.limit = 60;
     if (view !== 'search') { st.searchQuery = ''; st.searchFolderId = null; }
@@ -74,6 +99,7 @@
     const note = st.store.notes.find(n => n.id === id);
     if (!note) return;
     st.stack.push({ ...st.screen });
+    pushHistory();
     st.selection.clear(); st.drawer = false; st.modal = null;
     if (preview || note.isDeleted) { st.screen = { name: 'preview', id }; }
     else { CN.Editor.open(note); st.screen = { name: 'editor', id }; }
@@ -84,6 +110,7 @@
     const note = CN.newNote({ title: '', content: '', categoryId: st.screen.name === 'folder' ? st.screen.id : null, font: st.store.settings.editorFont });
     st.store.notes.push(note); CN.persist();
     st.stack.push({ ...st.screen });
+    pushHistory();
     st.screen = { name: 'editor', id: note.id };
     CN.Editor.open(note);
     st.modal = null; st.drawer = false; st.selection.clear();
@@ -368,9 +395,16 @@
     return `<div class="-mx-2">${items.map(([action, label, icon]) => `<button type="button" data-action="${action}" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-rsm text-left text-[13.5px] text-txt hover:bg-surface2 press"><span class="text-text2">${CN.icon(icon, 18)}</span>${E(label)}</button>`).join('')}</div>`;
   }
   function closeModal() { st.modal = null; render(); }
+  /* Buka/perbarui modal tanpa membangun ulang seluruh halaman. */
+  function renderModal() {
+    const root = document.getElementById('modal-root');
+    if (root) root.innerHTML = st.modal ? modalHtml(st.modal) : '';
+    if (st.modal && st.modal.type === 'drawing') CN.Editor.mountDrawing();
+  }
+  CN.renderModal = renderModal;
+  CN.showModal = function (m) { st.modal = m; renderModal(); };
   function confirm(title, message, fn, confirmText = 'Hapus', danger = true) {
-    st.modal = { type: 'confirm', title, message, fn, confirmText, danger };
-    render();
+    CN.showModal({ type: 'confirm', title, message, fn, confirmText, danger });
   }
 
   /* ---------------- aksi ---------------- */
@@ -385,19 +419,19 @@
     'nav-back': pop,
     'go-search': () => { nav('search'); setTimeout(() => { const i = document.querySelector('[data-role="search-input"]'); if (i) i.focus(); }, 50); },
     'new-note': createNote,
-    'new-folder': () => { st.modal = { type: 'folderForm', values: {} }; render(); },
+    'new-folder': () => { CN.showModal({ type: 'folderForm', values: {} }); },
     'open-note': (el) => openNote(el.dataset.id || (st.modal && st.modal.id)),
-    'page-menu': () => { st.modal = { type: 'pageMenu' }; render(); },
-    'note-menu': (el) => { st.modal = { type: 'noteMenu', id: el.dataset.id || st.screen.id }; render(); },
-    'folder-menu': (el) => { st.modal = { type: 'folderMenu', id: el.dataset.id }; render(); },
+    'page-menu': () => { CN.showModal({ type: 'pageMenu' }); },
+    'note-menu': (el) => { CN.showModal({ type: 'noteMenu', id: el.dataset.id || st.screen.id }); },
+    'folder-menu': (el) => { CN.showModal({ type: 'folderMenu', id: el.dataset.id }); },
     'select-note': (el) => { const id = el.dataset.id; if (st.selection.has(id)) st.selection.delete(id); else st.selection.add(id); CN.haptic(10); render(); },
     'clear-selection': () => { st.selection.clear(); render(); },
     'select-all': () => { CN.baseNotes(st.store.notes, st.screen.name, st.screen.id, st.screen.id).forEach(n => st.selection.add(n.id)); render(); },
     'select-mode': () => { closeModal(); const first = CN.baseNotes(st.store.notes, st.screen.name, st.screen.id, st.screen.id)[0]; if (first) { st.selection.add(first.id); render(); } else CN.toast('Tidak ada catatan untuk dipilih'); },
     'quick-filter': (el) => { st.quick = el.dataset.value; st.limit = 60; render(); },
     'load-more': () => { st.limit += 60; render(); },
-    'sort-sheet': () => { st.modal = { type: 'sortSheet' }; render(); },
-    'set-sort': (el) => { st.store.settings.sortBy = el.dataset.value; st.store.settings.settingsUpdatedAt = Date.now(); CN.persist(); render(); },
+    'sort-sheet': () => { CN.showModal({ type: 'sortSheet' }); },
+    'set-sort': (el) => { st.store.settings.sortBy = el.dataset.value; st.store.settings.settingsUpdatedAt = Date.now(); CN.persist(); renderModal(); },
     'toggle-grid': () => { setSetting('viewMode', st.store.settings.viewMode === 'grid' ? 'list' : 'grid'); closeModal(); },
     'print-note': () => CN.toast('Tidak tersedia di perangkat ini'),
 
@@ -406,7 +440,7 @@
       const ids = Array.from(st.selection), op = el.dataset.op;
       if (!ids.length) return;
       const now = Date.now();
-      if (op === 'move') { st.modal = { type: 'moveToFolder', title: `Pindahkan ke folder`, ids }; render(); return; }
+      if (op === 'move') { CN.showModal({ type: 'moveToFolder', title: `Pindahkan ke folder`, ids }); return; }
       if (op === 'pin' || op === 'favorite' || op === 'archive') {
         const key = op === 'pin' ? 'isPinned' : op === 'favorite' ? 'isFavorite' : 'isArchived';
         st.store.notes.forEach(n => { if (ids.includes(n.id)) { n[key] = !n[key]; n.updatedAt = now; } });
@@ -447,9 +481,9 @@
     'copy-note': () => { const n = st.store.notes.find(x => x.id === st.modal.id); if (n) copyText(CN.noteText(n)); closeModal(); },
     'share-note': () => { const n = st.store.notes.find(x => x.id === st.modal.id); if (!n) return; const text = CN.noteText(n); if (navigator.share) navigator.share({ title: n.title, text }).catch(() => {}); else copyText(text); closeModal(); },
     'export-note-md': () => { const n = st.store.notes.find(x => x.id === st.modal.id); if (n) { CN.download(`catatan-${CN.sanitizeFilename(n.title || 'catatan')}.md`, CN.exportMarkdown(st.store, [n]), 'text/markdown'); CN.toast('Markdown diekspor', 'success'); } closeModal(); },
-    'info-one': () => { const id = st.modal.id; st.modal = { type: 'noteInfo', id }; render(); },
-    'versions-one': () => { const id = st.modal.id; st.modal = { type: 'versions', id }; render(); },
-    'version-view': (el) => { st.modal = { type: 'versionPreview', id: el.dataset.id }; render(); },
+    'info-one': () => { const id = st.modal.id; CN.showModal({ type: 'noteInfo', id }); },
+    'versions-one': () => { const id = st.modal.id; CN.showModal({ type: 'versions', id }); },
+    'version-view': (el) => { CN.showModal({ type: 'versionPreview', id: el.dataset.id }); },
     'version-restore': (el) => {
       const r = st.store.revisions.find(x => x.id === el.dataset.id);
       const n = st.store.notes.find(x => x.id === (r && r.noteId) || (st.editor && st.editor.note.id));
@@ -461,8 +495,8 @@
       else openNote(n.id);
       CN.toast('Versi dipulihkan', 'success');
     },
-    'style-one': () => { const id = st.modal.id; st.modal = { type: 'noteStyle', id, values: {} }; render(); },
-    'move-one': () => { const id = st.modal.id; st.modal = { type: 'moveToFolder', ids: [id] }; render(); },
+    'style-one': () => { const id = st.modal.id; CN.showModal({ type: 'noteStyle', id, values: {} }); },
+    'move-one': () => { const id = st.modal.id; CN.showModal({ type: 'moveToFolder', ids: [id] }); },
     'move-to': (el) => {
       const ids = st.modal.ids || []; const folderId = el.dataset.value || null;
       st.store.notes.forEach(n => { if (ids.includes(n.id)) { n.categoryId = folderId; n.updatedAt = Date.now(); } });
@@ -472,8 +506,8 @@
     'trash-note': () => {},
 
     /* folders */
-    'folder-color': (el) => { st.modal.values = st.modal.values || {}; st.modal.values.color = el.dataset.value; render(); },
-    'folder-icon': (el) => { st.modal.values = st.modal.values || {}; st.modal.values.icon = el.dataset.value; render(); },
+    'folder-color': (el) => { st.modal.values = st.modal.values || {}; st.modal.values.color = el.dataset.value; renderModal(); },
+    'folder-icon': (el) => { st.modal.values = st.modal.values || {}; st.modal.values.icon = el.dataset.value; renderModal(); },
     'folder-save': () => {
       const v = st.modal.values || {};
       const field = document.querySelector('[data-field="name"]');
@@ -484,7 +518,7 @@
       else st.store.categories.push(CN.newCategory({ name, color, icon }));
       closeModal(); CN.persist(); render(); CN.toast('Folder disimpan', 'success');
     },
-    'folder-edit': () => { const id = st.modal.id; st.modal = { type: 'folderForm', id, values: {} }; render(); },
+    'folder-edit': () => { const id = st.modal.id; CN.showModal({ type: 'folderForm', id, values: {} }); },
     'folder-copy': () => { const c = st.store.categories.find(x => x.id === st.modal.id); if (c) copyText(c.name); closeModal(); },
     'folder-delete': () => {
       const id = st.modal.id; closeModal();
@@ -495,12 +529,12 @@
         CN.persist(); render(); CN.toast('Folder dihapus', 'success');
       });
     },
-    'folder-new-note': () => { const id = st.modal.id; closeModal(); const note = CN.newNote({ categoryId: id, font: st.store.settings.editorFont }); st.store.notes.push(note); CN.persist(); st.stack.push({ ...st.screen }); st.screen = { name: 'editor', id: note.id }; CN.Editor.open(note); render(); },
+    'folder-new-note': () => { const id = st.modal.id; closeModal(); const note = CN.newNote({ categoryId: id, font: st.store.settings.editorFont }); st.store.notes.push(note); CN.persist(); st.stack.push({ ...st.screen }); pushHistory(); st.screen = { name: 'editor', id: note.id }; CN.Editor.open(note); render(); },
 
     /* style sheet */
-    'style-color': (el) => { st.modal.values = st.modal.values || {}; st.modal.values.color = el.dataset.value || null; render(); },
-    'style-paper': (el) => { st.modal.values = st.modal.values || {}; st.modal.values.paper = el.dataset.value; render(); },
-    'style-font': (el) => { st.modal.values = st.modal.values || {}; st.modal.values.font = el.dataset.value; render(); },
+    'style-color': (el) => { st.modal.values = st.modal.values || {}; st.modal.values.color = el.dataset.value || null; renderModal(); },
+    'style-paper': (el) => { st.modal.values = st.modal.values || {}; st.modal.values.paper = el.dataset.value; renderModal(); },
+    'style-font': (el) => { st.modal.values = st.modal.values || {}; st.modal.values.font = el.dataset.value; renderModal(); },
     'style-apply': () => {
       const v = st.modal.values || {};
       const n = st.editor ? st.editor.note : st.store.notes.find(x => x.id === st.modal.id);
@@ -558,7 +592,7 @@
           const text = await file.text();
           const obj = JSON.parse(text);
           const imported = CN.importBackup(obj);
-          st.importing = imported; st.modal = { type: 'importMode' }; render();
+          st.importing = imported; CN.showModal({ type: 'importMode' });
         } catch (e) { CN.toast(e.message || 'File JSON rusak atau tidak dapat dibaca.', 'error'); }
       };
       input.click();
@@ -574,10 +608,10 @@
     'clear-search': () => { st.searchQuery = ''; render(); setTimeout(() => { const i = document.querySelector('[data-role="search-input"]'); if (i) i.focus(); }, 30); },
     'search-preset': (el) => { st.searchQuery = el.dataset.value || ''; render(); },
     'clear-recent': () => { st.store.settings.recentSearches = []; st.store.settings.settingsUpdatedAt = Date.now(); CN.persist(); render(); },
-    'show-tips': () => { st.modal = { type: 'searchTips' }; render(); },
+    'show-tips': () => { CN.showModal({ type: 'searchTips' }); },
     'search-filter': (el) => { const k = el.dataset.key; st.searchFilters[k] = !st.searchFilters[k]; render(); },
     'clear-filters': () => { st.searchFilters = { favorite: false, checklist: false, image: false, audio: false, archived: false }; st.searchFolderId = null; render(); },
-    'search-folder': () => { st.modal = { type: 'searchFolder' }; render(); },
+    'search-folder': () => { CN.showModal({ type: 'searchFolder' }); },
     'search-set-folder': (el) => { st.searchFolderId = el.dataset.value || null; closeModal(); render(); },
 
     /* auth & sync */
@@ -618,14 +652,14 @@
     },
 
     /* update & about */
-    'about': () => { st.modal = { type: 'about' }; render(); },
-    'check-update': async () => { await checkUpdate(true); if (st.update && st.update.available) { st.modal = { type: 'updateInfo' }; render(); } else CN.toast('Catatan sudah versi terbaru', 'success'); },
+    'about': () => { CN.showModal({ type: 'about' }); },
+    'check-update': async () => { await checkUpdate(true); if (st.update && st.update.available) { CN.showModal({ type: 'updateInfo' }); } else CN.toast('Catatan sudah versi terbaru', 'success'); },
     'update-open': () => { if (st.update && st.update.url) window.open(st.update.url, '_blank', 'noopener'); closeModal(); },
     'update-dismiss': () => { st.update = null; render(); },
 
     /* editor */
     'editor-back': pop,
-    'note-info': () => { const id = st.screen.id; st.modal = { type: 'noteInfo', id }; render(); },
+    'note-info': () => { const id = st.screen.id; CN.showModal({ type: 'noteInfo', id }); },
     'find-toggle': () => { if (!st.editor) return; st.editor.showFind = !st.editor.showFind; render(); setTimeout(() => { const i = document.querySelector('[data-role="find-input"]'); if (i && st.editor.showFind) i.focus(); }, 30); },
     'find-close': () => { st.editor.showFind = false; st.editor.find = ''; st.editor.findMatches = []; render(); },
     'find-prev': () => CN.Editor.goFind(st.editor.findIndex - 1),
@@ -638,8 +672,7 @@
     'toggle-check': (el) => CN.Editor.toggleCheck(el.dataset.id, el.dataset.item),
     'block-menu': (el) => {
       st.editor.activeBlock = el.dataset.id;
-      st.modal = { type: 'blockMenu', id: el.dataset.id };
-      render();
+      CN.showModal({ type: 'blockMenu', id: el.dataset.id });
     },
     'duplicate-block': () => { const id = st.modal.id; closeModal(); CN.Editor.duplicateBlock(id); },
     'move-block-up': () => { const id = st.modal.id; closeModal(); CN.Editor.moveBlock(id, -1); },
@@ -653,9 +686,9 @@
       if (map[op]) { const b = CN.Editor.addBlock(map[op], null, map[op] === 'checklist' || map[op] === 'bullet' || map[op] === 'numbered' ? { items: [{}] } : {}); if (b.items) setTimeout(() => CN.Editor.focus(b.id, b.items[0].id, 0), 30); }
     },
     'insert-image': () => { closeModal(); CN.Editor.pickImages(); },
-    'insert-drawing': () => { st.modal = { type: 'drawing' }; render(); setTimeout(CN.Editor.mountDrawing, 30); },
-    'insert-audio': () => { st.modal = { type: 'audio' }; render(); },
-    'insert-table': () => { st.modal = { type: 'table' }; render(); },
+    'insert-drawing': () => { CN.showModal({ type: 'drawing' }); },
+    'insert-audio': () => { CN.showModal({ type: 'audio' }); },
+    'insert-table': () => { CN.showModal({ type: 'table' }); },
     'insert-quote': () => { const after = st.editor && st.editor.activeBlock; closeModal(); CN.Editor.addBlock('quote', after); },
     'insert-code': () => { const after = st.editor && st.editor.activeBlock; closeModal(); CN.Editor.addBlock('code', after); },
     'insert-divider': () => { const after = st.editor && st.editor.activeBlock; closeModal(); CN.Editor.addBlock('divider', after); },
@@ -670,7 +703,9 @@
     'style-h3': () => { closeModal(); CN.Editor.changeStyle('heading', 3); },
     'style-quote': () => { closeModal(); CN.Editor.changeStyle('quote'); },
     'style-code': () => { closeModal(); CN.Editor.changeStyle('code'); },
-    'color-apply': (el) => { const v = el.dataset.value; closeModal(); CN.Editor.format('color', v); },
+    /* Terapkan warna selagi DOM editor masih utuh (sebelum modal ditutup &
+       halaman di-render ulang), supaya seleksi teks tetap valid. */
+    'color-apply': (el) => { const v = el.dataset.value; CN.Editor.format('color', v); closeModal(); },
     'link-apply': () => {
       const urlField = document.querySelector('[data-field="url"]'), labelField = document.querySelector('[data-field="label"]');
       const url = (urlField ? urlField.value : '').trim(), label = (labelField ? labelField.value : '').trim();
@@ -690,7 +725,7 @@
       const header = headerBtn ? headerBtn.dataset.on === 'true' : true;
       CN.Editor.createTable(rows, cols, header);
     },
-    'image-options': (el) => { st.modal = { type: 'imageOptions', id: el.dataset.id }; render(); },
+    'image-options': (el) => { CN.showModal({ type: 'imageOptions', id: el.dataset.id }); },
     'image-save': (el) => {
       const width = parseInt((document.querySelector('[data-field="width"]') || {}).value || '100', 10);
       const alt = (document.querySelector('[data-field="alt"]') || {}).value || '';
@@ -712,7 +747,7 @@
       closeModal();
       if (url) CN.Editor.insertImages([url]);
     },
-    'edit-tags': () => { st.modal = { type: 'tags' }; render(); },
+    'edit-tags': () => { CN.showModal({ type: 'tags' }); },
     'remove-tag': (el) => { const t = el.dataset.value; st.editor.tags = st.editor.tags.filter(x => x !== t); render(); CN.Editor.markDirty(); },
     'tags-save': () => {
       const field = document.querySelector('[data-field="tags"]');
@@ -856,7 +891,11 @@
       if (CN.Sync.currentUid()) CN.Sync.schedule();
       return;
     }
-    if (['editor-title', 'block-text', 'block-code', 'item-text'].includes(role)) { CN.Editor.syncFromDom(el); return; }
+    if (['editor-title', 'block-text', 'block-code', 'item-text'].includes(role)) {
+      CN.Editor.syncFromDom(el);
+      setTimeout(() => CN.Editor.ensureCaretVisible(), 0);
+      return;
+    }
     if (role === 'cell') { CN.Editor.syncCell(el); return; }
     if (el.dataset.field && st.modal) {
       st.modal.values = st.modal.values || {};
@@ -871,6 +910,27 @@
       st.editor.activeBlock = el.dataset.block;
       st.editor.activeItem = el.dataset.item || null;
     }
+    if (st.editor && el && el.dataset && el.dataset.role) setTimeout(() => CN.Editor.ensureCaretVisible(), 120);
+  });
+
+  /* Simpan seleksi terakhir di editor supaya perintah format dari toolbar
+     tetap mengenai teks yang tadi dipilih (fokus berpindah ke tombol). */
+  document.addEventListener('selectionchange', () => {
+    if (!st.editor) return;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    const node = sel.anchorNode;
+    const host = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+    const editable = host && host.closest ? host.closest('[data-role]') : null;
+    if (!editable) return;
+    st.editor.lastEditable = editable;
+    st.editor.lastSel = sel.getRangeAt(0).cloneRange();
+    if (editable.dataset.block) st.editor.activeBlock = editable.dataset.block;
+  });
+
+  /* Jangan biarkan tombol toolbar merebut fokus dari area tulis. */
+  document.addEventListener('mousedown', (e) => {
+    if (e.target.closest && e.target.closest('[data-action="format"], [data-action="insert"]')) e.preventDefault();
   });
 
   document.addEventListener('keydown', (e) => {
@@ -1049,9 +1109,14 @@
     if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (st.store.settings.theme === 'system') CN.applyTheme(st.store.settings); });
     render();
     initPWA();
+    initHistory();
     if (CN.Sync) CN.Sync.init(CN.onAuthChanged);
     document.addEventListener('visibilitychange', pullOnResume);
     window.addEventListener('focus', pullOnResume);
+    /* Saat keyboard muncul/hilang, jaga kursor tetap terlihat. */
+    if (window.visualViewport) visualViewport.addEventListener('resize', () => {
+      if (st.screen.name === 'editor') setTimeout(() => CN.Editor.ensureCaretVisible(), 80);
+    });
     handleActionParam();
     setTimeout(() => checkUpdate(false), 1800);
   }

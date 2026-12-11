@@ -26,6 +26,7 @@
       saveStatus: 'saved', lastRevisionAt: Date.now(),
       showFind: false, find: '', findIndex: 0, findMatches: [],
       focusMode: false, activeBlock: null, savedRange: null,
+      lastEditable: null, lastSel: null,
       timer: null, leaving: false,
     };
   };
@@ -135,18 +136,22 @@
       return true;
     } catch (_) { return false; }
   }
+  function textOffset(el, node, offset) {
+    try {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      r.setEnd(node, offset);
+      return r.toString().length;
+    } catch (_) { return (el.textContent || '').length; }
+  }
   function captureSel(el) {
     const sel = window.getSelection();
-    const start = caretOffset(el);
-    let end = start;
-    try {
-      if (sel && sel.rangeCount && !sel.isCollapsed) {
-        const r = sel.getRangeAt(0).cloneRange();
-        r.selectNodeContents(el);
-        r.setEnd(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
-        end = r.toString().length;
-      }
-    } catch (_) {}
+    let start = (el.textContent || '').length, end = start;
+    if (sel && sel.rangeCount) {
+      const r = sel.getRangeAt(0);
+      start = textOffset(el, r.startContainer, r.startOffset);
+      end = textOffset(el, r.endContainer, r.endOffset);
+    }
     return { block: el.dataset.block, item: el.dataset.item || null, start, end };
   }
   function restoreSel(m) {
@@ -169,6 +174,34 @@
   ED.focus = function (blockId, itemId, offset = 0) {
     const el = itemId ? itemEl(blockId, itemId) : (blockEl(blockId) || document.querySelector(`[data-block="${blockId}"] [data-role="item-text"]`));
     setCaret(el, offset);
+    setTimeout(() => ED.ensureCaretVisible(), 0);
+  };
+
+  /* Geser area editor agar kursor yang sedang menulis (teks panjang)
+     tidak tertutup di bawah / di atas. */
+  ED.ensureCaretVisible = function () {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    const container = document.querySelector('[data-role="editor-scroll"]');
+    if (!container) return;
+    const range = sel.getRangeAt(0).cloneRange();
+    range.collapse(false);
+    let rect = null;
+    try { rect = range.getBoundingClientRect ? range.getBoundingClientRect() : null; } catch (_) {}
+    if (!rect || (!rect.height && !rect.width && !rect.top && !rect.bottom)) {
+      try {
+        const rects = range.getClientRects ? range.getClientRects() : [];
+        rect = rects && rects.length ? rects[rects.length - 1] : rect;
+      } catch (_) {}
+    }
+    if (!rect || (!rect.height && !rect.top && !rect.bottom && !rect.width)) return;
+    const box = container.getBoundingClientRect();
+    const padTop = 18, padBottom = 30;
+    if (rect.bottom > box.bottom - padBottom) {
+      container.scrollTop += Math.ceil(rect.bottom - (box.bottom - padBottom));
+    } else if (rect.top < box.top + padTop) {
+      container.scrollTop -= Math.ceil((box.top + padTop) - rect.top);
+    }
   };
 
   /* ---------------- rendering ---------------- */
@@ -503,17 +536,39 @@
   };
 
   /* ---------------- format ---------------- */
-  ED.format = function (op, value) {
+  /* Kembalikan fokus + seleksi terakhir ke elemen editable sebelum
+     menjalankan perintah format (toolbar sempat mengambil fokus). */
+  function restoreEditing() {
     const e = ed();
-    if (e.note.isLocked) { CN.toast('Catatan dikunci · hanya baca', 'warn'); return; }
-    ED.restoreSaved();
+    if (!e) return null;
+    let editable = e.lastEditable && document.contains(e.lastEditable) ? e.lastEditable : null;
     const active = document.activeElement;
-    let editable = active && active.dataset && active.dataset.role ? active : null;
+    if (active && active.dataset && active.dataset.role) editable = active;
     if (!editable && e.activeBlock) {
       const b = blockEl(e.activeBlock);
-      editable = b && b.matches('[data-role]') ? b : (b ? b.querySelector('[data-role]') : null);
+      editable = b ? (b.matches('[data-role]') ? b : b.querySelector('[data-role]')) : null;
     }
-    if (editable && editable.dataset && editable.dataset.block && !e.activeBlock) e.activeBlock = editable.dataset.block;
+    if (!editable) return null;
+    editable.focus({ preventScroll: true });
+    if (e.lastSel && editable.contains(e.lastSel.startContainer)) {
+      try {
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(e.lastSel);
+      } catch (_) {}
+    } else if (e.savedSel) {
+      /* Seleksi berbasis offset — tetap valid walau DOM sempat di-render ulang
+         (mis. saat modal warna dibuka). */
+      if (restoreSel(e.savedSel)) e.savedSel = null;
+    }
+    return editable;
+  }
+
+  ED.format = function (op, value) {
+    const e = ed();
+    if (!e) return;
+    if (e.note.isLocked) { CN.toast('Catatan dikunci · hanya baca', 'warn'); return; }
+
     if (op === 'undo') {
       if (!e.undo.length) return;
       e.redo.push({ blocks: JSON.parse(JSON.stringify(e.blocks)), title: e.title, tags: e.tags.slice() });
@@ -527,22 +582,26 @@
       CN.render(); ED.markDirty(); return;
     }
     if (op === 'style') {
+      const editable = restoreEditing();
       if (editable && editable.dataset.block) e.activeBlock = editable.dataset.block;
-      state().modal = { type: 'stylePicker' }; CN.render(); return;
+      CN.showModal({ type: 'stylePicker' }); return;
     }
-    if (['image', 'drawing', 'audio', 'table', 'link', 'color'].includes(op)) {
-      if (editable) e.savedSel = captureSel(editable);
-      state().modal = { type: op };
+    /* `color` tanpa nilai = buka pemilih warna; dengan nilai = terapkan. */
+    if (['image', 'drawing', 'audio', 'table', 'link'].includes(op) || (op === 'color' && !value)) {
+      const editable = restoreEditing();
+      if (editable) { e.savedSel = captureSel(editable); e.savedEl = editable; }
       if (op === 'image') { ED.pickImages(); return; }
-      CN.render(); return;
+      CN.showModal({ type: op }); return;
     }
     if (op === 'more') {
+      const editable = restoreEditing();
       if (editable && editable.dataset.block) e.activeBlock = editable.dataset.block;
-      state().modal = { type: 'moreTools' }; CN.render(); return;
+      CN.showModal({ type: 'moreTools' }); return;
     }
+
+    const editable = restoreEditing();
     if (!editable) { CN.toast('Ketuk teks di catatan terlebih dahulu'); return; }
     snapshot();
-    editable.focus();
     switch (op) {
       case 'bold': document.execCommand('bold'); break;
       case 'italic': document.execCommand('italic'); break;
@@ -552,8 +611,11 @@
       case 'color': document.execCommand('foreColor', false, value || '#111827'); break;
       case 'clear': document.execCommand('removeFormat'); break;
     }
+    /* Jangan render ulang: simpan hasil DOM ke model, lalu autosave.
+       Render ulang di sini yang membuat fokus/kursor hilang. */
     ED.syncFromDom(editable);
-    CN.render();
+    ED.markDirty();
+    if (e.lastEditable) setTimeout(() => ED.ensureCaretVisible(), 0);
   };
 
   /* ---------------- pencarian dalam catatan ---------------- */
@@ -622,19 +684,24 @@
     if (!urls.length) return;
     snapshot();
     const e = ed();
+    e.savedSel = null;
     urls.forEach((src, i) => e.blocks.push(CN.block('image', { src, alt: 'Gambar catatan' })));
     CN.render(); ED.markDirty();
     CN.toast(`${urls.length} gambar ditambahkan`, 'success');
   };
   ED.insertAudio = function (dataUrl) {
     snapshot();
-    ed().blocks.push(CN.block('audio', { src: dataUrl }));
+    const e = ed();
+    e.savedSel = null;
+    e.blocks.push(CN.block('audio', { src: dataUrl }));
     CN.render(); ED.markDirty();
   };
   ED.createTable = function (rows, cols, header) {
     snapshot();
+    const e = ed();
+    e.savedSel = null;
     const grid = Array.from({ length: CN.clamp(rows, 1, 12) }, () => Array.from({ length: CN.clamp(cols, 1, 8) }, () => ''));
-    ed().blocks.push(CN.block('table', { rows: grid, header }));
+    e.blocks.push(CN.block('table', { rows: grid, header }));
     state().modal = null; CN.render(); ED.markDirty();
   };
   ED.updateImage = function (id, patch) {
@@ -685,6 +752,7 @@
     if (!canvas || canvas.dataset.mounted) return;
     canvas.dataset.mounted = '1';
     const ctx = canvas.getContext('2d');
+    if (!ctx) return;
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     const pushHistory = () => {
